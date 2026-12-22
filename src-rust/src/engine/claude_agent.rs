@@ -533,6 +533,7 @@ pub(super) fn agent_env(cmd: &mut tokio::process::Command, login: &[PathBuf]) {
 
 /// Stops the whole process group, so MCP servers and shell commands Claude
 /// Code started end with it.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Group(Option<u32>);
 impl Drop for Group {
     fn drop(&mut self) {
@@ -1059,6 +1060,7 @@ mod tests {
         assert!(!joined.contains("dangerously") && !joined.contains("bypassPermissions"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn agent_environment_adds_paths_but_no_secrets() {
         let mut cmd = tokio::process::Command::new("/usr/bin/true");
