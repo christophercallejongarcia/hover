@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { micError, savedMicMissing } from '../public/audio.js'
 import { accessPrompt } from '../public/access.js'
+import { configuredVoice } from '../public/layout.js'
 
 const failure = (name, message) => Object.assign(Error(message), { name })
 // What each engine actually says. None of these mention a microphone.
@@ -113,4 +114,11 @@ test('A missing saved mic is never silently replaced in the device test', async 
     assert(!result.active && !result.message.includes('private'))
     assert.equal(result.permission, name === 'NotAllowedError')
   }
+})
+
+test('The mic starts the voice service whose key is already set', () => {
+  assert.equal(configuredVoice({}, { google: true }), 'gemini')
+  assert.equal(configuredVoice({}, { fish: true, google: true }), 'fish_realtime')
+  assert.equal(configuredVoice({ agent_id: 'agent' }, { fish: true }), 'fish')
+  assert.equal(configuredVoice({}, {}), '')
 })

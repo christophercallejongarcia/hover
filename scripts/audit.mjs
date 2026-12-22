@@ -660,6 +660,7 @@ const run = async (engine) => {
         assert(await page.isVisible('#voice-chooser'))
         assert.equal((await calls('voice_toggle')).length, 0)
         await action('dismiss-voice')
+        let handedOff = 0
         for (const voice of ['gemini', 'duplex', 'gemini4', 'fish_realtime', 'text', 'fish']) {
           await action('choose-voice')
           await click('#voice-chooser [data-service="' + voice + '"]')
@@ -760,7 +761,7 @@ const run = async (engine) => {
             assert.equal((await calls('list_fish_voices')).length, catalogRequests)
           }
           assert.equal(await page.inputValue('#vessel'), 'codex')
-          assert.equal((await calls('voice_toggle')).length, 0)
+          assert.equal((await calls('voice_toggle')).length, handedOff)
           if (voice === 'duplex') {
             await emit('voice_state', { active: true, id: 'fixture' })
             await emit('voice_meter', { status: 'Listening', value: 0.8, muted: false })
@@ -804,13 +805,27 @@ const run = async (engine) => {
             await page.waitForFunction(() => lab.state.prefs.fish_voice === '933563129e564b19a115bedd57b7406a')
             await page.selectOption('#output-voice', '')
             await page.waitForFunction(() => lab.state.prefs.fish_voice === '')
-            assert.equal((await calls('voice_toggle')).length, 0)
+            assert.equal((await calls('voice_toggle')).length, handedOff)
             await action('dismiss-voice')
           }
           if (voice === 'text') {
+            // With a voice key, the console mic hands the call to the floating bar.
+            await action('mic')
+            assert.equal((await calls('voice_toggle')).length, ++handedOff)
+            assert(await page.isHidden('#voice-chooser'))
+            await page.evaluate(() => {
+              lab.keysBeforeMic = { ...lab.state.keys }
+              Object.assign(lab.state.keys, { google: false, fish: false })
+              lab.fire('settings', lab.state)
+            })
             await action('mic')
             assert(await page.isVisible('#voice-chooser'))
+            assert.equal((await calls('voice_toggle')).length, handedOff)
             await page.keyboard.press('Escape')
+            await page.evaluate(() => {
+              Object.assign(lab.state.keys, lab.keysBeforeMic)
+              lab.fire('settings', lab.state)
+            })
           }
         }
         await tab('session')
@@ -1837,7 +1852,21 @@ const run = async (engine) => {
         assert.equal((await calls('show')).length, beforeChoices)
         assert.equal((await calls('permission')).length, 0)
         assert.equal((await calls('voice_open')).length, 0)
+        // Without a voice key, the mic explains and opens the voice choice.
+        await page.evaluate(() => {
+          lab.keysBeforeMic = { ...lab.state.keys }
+          Object.assign(lab.state.keys, { google: false, fish: false })
+          lab.fire('settings', lab.state)
+        })
         await action('mic')
+        assert.match(await page.innerText('#notice'), /Voice is off/)
+        assert.equal(await page.inputValue('#widget-voice'), 'text')
+        assert.equal((await calls('select_model')).length, beforeModelChoices + 5)
+        assert.equal((await calls('voice_open')).length, 0)
+        await page.evaluate(() => {
+          Object.assign(lab.state.keys, lab.keysBeforeMic)
+          lab.fire('settings', lab.state)
+        })
         assert.equal((await calls('run')).length, 0)
         await page.evaluate(() => {
           lab.fire('state', { state: 'running' })
@@ -2157,8 +2186,10 @@ const run = async (engine) => {
         )
         // Exercise the actual widget listener and Conversation lifecycle. Supply
         // a silent synthetic source and inject transport events, never a live mic.
+        // Text only plus a Google key: the mic switches to Gemini Live and starts.
         await page.evaluate(() => {
-          lab.state.prefs.voice = 'gemini'
+          lab.state.prefs.voice = 'text'
+          lab.state.keys.fish = false
           lab.fire('settings', lab.state)
           Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
@@ -2207,6 +2238,12 @@ const run = async (engine) => {
         })
         await action('mic')
         await page.waitForFunction(() => lab.listening)
+        assert.deepEqual((await calls('select_model')).at(-1).data.choice, 'gemini')
+        assert.equal(await page.evaluate(() => lab.state.prefs.voice), 'gemini')
+        await page.evaluate(() => {
+          lab.state.keys.fish = true
+          lab.fire('settings', lab.state)
+        })
         await page.waitForFunction(() => {
           lab.listen()
           return document.querySelector('.status').textContent === 'Listening'
