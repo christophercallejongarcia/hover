@@ -2248,6 +2248,15 @@ bool rd_open_browser_tab(int pid, uint32_t wid, const char *urlStr) {
         return opened;
     }
 }
+// The bundle ID of the app that opens web links, so a page meant for the
+// default browser can honor a chosen Chrome profile.
+char *rd_default_browser(void) {
+    @autoreleasepool {
+        NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+        NSString *bundle = app ? [NSBundle bundleWithURL:app].bundleIdentifier : nil;
+        return bundle ? encoded(@[bundle]) : NULL;
+    }
+}
 bool rd_open_url(const char *urlStr, const char *appName, bool background) {
     @autoreleasepool {
         NSURL *target = [NSURL URLWithString:[NSString stringWithUTF8String:urlStr]];

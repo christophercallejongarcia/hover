@@ -192,7 +192,7 @@ impl Voice {
     }
 }
 fn preview_config(which: Speech, preset: &str, region: &str) -> Value {
-    let setup = super::setup(preset, region, which, None);
+    let setup = super::setup(preset, region, which, None, false);
     json!({"setup":{
         "model":setup["setup"]["model"],
         "generationConfig":setup["setup"]["generationConfig"]

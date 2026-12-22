@@ -649,6 +649,48 @@ pub fn same_page(expected: &str, actual: &str) -> bool {
     a.query() == b.query()
 }
 
+static CHROME_PROFILE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// The Chrome profile folder chosen in settings. Applied when settings load
+/// or change, like the Incognito shield.
+pub fn set_chrome_profile(profile: &str) {
+    if crate::settings::valid_chrome_profile(profile) {
+        *CHROME_PROFILE.write().unwrap() = profile.to_owned();
+    }
+}
+pub fn chrome_profile() -> Option<String> {
+    let profile = CHROME_PROFILE.read().unwrap().clone();
+    (!profile.is_empty()).then_some(profile)
+}
+/// Chrome's own user data folder on this system.
+pub fn chrome_user_data() -> Option<std::path::PathBuf> {
+    let home = dirs::home_dir()?;
+    Some(if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Google/Chrome")
+    } else if cfg!(windows) {
+        dirs::data_local_dir()?.join("Google/Chrome/User Data")
+    } else {
+        home.join(".config/google-chrome")
+    })
+}
+/// The name Chrome shows for a profile folder, for example "Work" for
+/// `Default`. Read from Chrome's Local State. Nothing else in it is used.
+pub fn chrome_profile_name(local_state: &serde_json::Value, folder: &str) -> Option<String> {
+    local_state["profile"]["info_cache"][folder]["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 128)
+        .map(str::to_owned)
+}
+pub fn chrome_profile_display(folder: &str) -> String {
+    chrome_user_data()
+        .and_then(|dir| std::fs::read(dir.join("Local State")).ok())
+        .filter(|bytes| bytes.len() < 16 << 20)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|state| chrome_profile_name(&state, folder))
+        .unwrap_or_else(|| folder.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,5 +927,17 @@ mod tests {
         ));
         assert!(same_app("Google Chrome", "chrome.exe"));
         assert!(!same_app("Calendar", "Not Calendar"));
+    }
+    #[test]
+    fn chrome_profile_names_come_from_local_state() {
+        let state = serde_json::json!({"profile":{"info_cache":{
+            "Default":{"name":"Work","user_name":"someone@example.org"},
+            "Profile 1":{"name":" "}}}});
+        assert_eq!(
+            chrome_profile_name(&state, "Default").as_deref(),
+            Some("Work")
+        );
+        assert_eq!(chrome_profile_name(&state, "Profile 1"), None);
+        assert_eq!(chrome_profile_name(&state, "Profile 9"), None);
     }
 }

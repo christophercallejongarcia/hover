@@ -1,7 +1,7 @@
 //! Server-side signaling. An interaction is scoped to a single local voice
 //! session. Neither transport shares credentials or the interaction id.
 mod socket;
-use super::{instructions, Voice};
+use super::{instructions_for, Voice};
 use crate::{engine::Runtime, settings::request, tools};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -15,10 +15,10 @@ pub(super) struct Interaction {
     pipe: std::sync::OnceLock<socket::Pipe>,
 }
 
-fn configuration(voice: &str) -> Value {
-    let functions: Vec<_> = (0..tools::TOOLS.len())
-        .map(|index| {
-            let mut tool = tools::gemini_function(index);
+fn configuration(voice: &str, agent: bool) -> Value {
+    let functions: Vec<_> = tools::gemini_functions(agent)
+        .into_iter()
+        .map(|mut tool| {
             tool["type"] = json!("function");
             tool["parameters"]["type"] = json!("object");
             for prop in tool["parameters"]["properties"]
@@ -34,7 +34,7 @@ fn configuration(voice: &str) -> Value {
     json!({
         "model": "gemini-live-duplex-1",
         "store": false,
-        "system_instruction": instructions(false),
+        "system_instruction": instructions_for(false, agent),
         "generation_config": {"thinking_level":"low","speech_config":[{"voice":voice}]},
         "tools":functions
     })
@@ -84,7 +84,12 @@ async fn post(rt: &Runtime, url: &str, body: Value) -> Result<Value> {
 }
 impl Interaction {
     pub(super) async fn create(rt: &Runtime, voice: &str) -> Result<Self> {
-        let info = post(rt, ENDPOINT, configuration(voice)).await?;
+        let info = post(
+            rt,
+            ENDPOINT,
+            configuration(voice, rt.preferences().claude_agent_enabled()),
+        )
+        .await?;
         let id = info["id"]
             .as_str()
             .filter(|s| id_allowed(s))
@@ -159,7 +164,7 @@ mod tests {
     }
     #[test]
     fn live_tools_match_public_contract_and_never_include_ui_commands() {
-        let config = configuration("Aoede");
+        let config = configuration("Aoede", false);
         assert_eq!(config["store"], false);
         assert_eq!(config["model"], "gemini-live-duplex-1");
         let funcs = config["tools"].as_array().unwrap();
@@ -172,5 +177,17 @@ mod tests {
             assert!(!name.starts_with("control_"));
             assert_ne!(name, "approve");
         }
+        let with_agent = configuration("Aoede", true);
+        let funcs = with_agent["tools"].as_array().unwrap();
+        assert_eq!(funcs.len(), tools::TOOLS.len() + 1);
+        assert_eq!(funcs.last().unwrap()["name"], tools::AGENT_TOOL.0);
+        assert_eq!(
+            funcs.last().unwrap()["parameters"]["properties"]["task"]["type"],
+            "string"
+        );
+        assert!(with_agent["system_instruction"]
+            .as_str()
+            .unwrap()
+            .contains(tools::AGENT_TOOL.0));
     }
 }

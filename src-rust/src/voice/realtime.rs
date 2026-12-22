@@ -77,7 +77,7 @@ const SPEAK: &str = concat!(
     "Report what the tools verified. If a tool returns a blocker, give the actual reason it returned. Use a brief acknowledgement if the work takes time."
 );
 fn configuration(voice: &str) -> Result<Value> {
-    let mut tools = native_declarations();
+    let mut tools = native_declarations(false);
     for tool in &mut tools {
         tool["type"] = json!("function");
         let guidance = match tool["name"].as_str() {

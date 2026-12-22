@@ -152,7 +152,7 @@ To allow desktop requests, stop the bridge, enable **Desktop requests**, start t
 
 ### About subscription sign-ins
 
-Codex and Claude modes run the vendor's own command line tool on your machine, one call at a time, with tools and file access switched off and a scrubbed environment. Hover does not read, copy or store those tools' credentials. Whether a subscription may be used for automated work is set by each vendor's terms, which change. If you are unsure, use an API key or a local model.
+Codex and Claude modes run the vendor's own command line tool on your machine, one call at a time, with tools and file access switched off and a scrubbed environment. The [Claude Code agent](#hand-tasks-to-claude-code) is the one exception: you turn it on to let Claude Code use its tools. Hover does not read, copy or store those tools' credentials. Whether a subscription may be used for automated work is set by each vendor's terms, which change. If you are unsure, use an API key or a local model.
 
 ### Connect Claude Code in a private project scope
 
@@ -164,6 +164,17 @@ claude mcp get reflexdesk
 ```
 
 For a JSON workflow, `claude mcp add-json --scope local` accepts the individual server entry from the desktop client JSON with `type` set to `stdio`. A shared project entry still requires review. Manage or remove the local registration with the same client and project scope.
+
+### Hand tasks to Claude Code
+
+Hover can pass a task to Claude Code on your computer with its tools on. Claude Code then works with your own setup: your MCP servers and connectors (for example Slack, Linear or GitHub), your permission rules and hooks, your command line tools and, through Claude in Chrome, the websites you are signed in to. Turn it on under **Connections > Execution > Claude Code agent**. It is on by default when Claude is your execution model.
+
+- **Ask for it by name.** Type or say "Ask Claude Code to list my open pull requests" or "Use Claude to summarize my unread Slack threads". A request that names one of your tools, such as GitHub, Slack, Linear or a terminal command, and that no built-in command handles also goes to Claude Code.
+- **Voice.** Gemini Live and Gemini Live Duplex get a `delegate_to_claude_code` tool. The private Fish agent keeps its six published tools.
+- **Approvals.** Hover answers every permission request from Claude Code. In Safety mode, each tool Claude Code would ask about shows an approval card. In YOLO mode, routine work runs without a card, but Hover still asks before destructive commands (for example `rm -rf`, `git push`, `sudo`) and before tools that send, post, publish, merge or delete. Claude Code is told to ask a Yes or No question before anything that reaches other people, and that question appears as a card. Cancelling a card ends the task. Your own `allow` and `deny` rules apply first.
+- **Browser.** Set **Connections > Desktop access > Chrome profile folder** (for example `Default`) to keep Hover and Claude Code in one Chrome profile. Hover then opens pages in that profile. Before Claude Code uses the browser, Hover checks that the connected Claude in Chrome browser carries that profile's name. Give the browser that name in the Claude extension settings inside that profile. Hover stops the task if another browser is connected or a sign-in page appears. Opening and reading pages in the checked browser needs no card. Clicking, typing and form input follow the approval rules above.
+- **Stop.** Press Escape twice or say "stop". Hover ends Claude Code and the commands it started. A task ends after 10 minutes.
+- **Environment.** Claude Code runs in a private Hover folder with your login shell's `PATH`, your SSH agent and `ORCA_CLI_COMMAND` when set. Command line tools inside common app bundles (Orca, Codex) are added when installed. Hover's API keys are never passed on. The activity log shows each tool Claude Code used, with private values masked.
 
 ### Check the connection from Python
 

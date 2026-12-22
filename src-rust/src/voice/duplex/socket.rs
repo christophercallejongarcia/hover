@@ -154,7 +154,10 @@ impl Pipe {
                     .context("Invalid tool id")?;
                 let name = frame["name"]
                     .as_str()
-                    .filter(|s| TOOLS.iter().any(|(entry, _, _)| entry == s))
+                    .filter(|s| {
+                        TOOLS.iter().any(|(entry, _, _)| entry == s)
+                            || *s == crate::tools::AGENT_TOOL.0
+                    })
                     .context("Unexpected tool")?;
                 let mut pending = self.waiting.lock().unwrap();
                 if pending.contains_key(key) {

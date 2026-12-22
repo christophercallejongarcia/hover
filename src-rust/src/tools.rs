@@ -17,8 +17,33 @@ pub const TOOLS:[(&str,&str,&str);6]=[
     ("save_memory","Save a short non-sensitive fact when explicitly asked.","fact"),
     ("pause_or_stop_agent","Immediately stop a desktop run. Use on any request to stop, pause or cancel.","")
 ];
+/// Offered to Gemini voice sessions when the Claude Code agent is on. The
+/// private Fish agent keeps its published six tools.
+pub const AGENT_TOOL: (&str, &str, &str) = (
+    "delegate_to_claude_code",
+    "Hand a task to the user's Claude Code agent on this computer. Use it for work in the user's own tools and accounts (Orca, Slack, Linear, GitHub, email, files, terminal commands) and for multi-step work inside a website the user is signed in to. Pass the full request in the user's words. It can take a few minutes; results also appear in the Hover panel.",
+    "task",
+);
+fn entry(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    TOOLS
+        .iter()
+        .chain(std::iter::once(&AGENT_TOOL))
+        .find(|t| t.0 == name)
+        .copied()
+}
+/// Gemini function declarations for the shared tools, plus the agent tool
+/// when it is enabled.
+pub fn gemini_functions(agent: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = (0..TOOLS.len()).map(gemini_function).collect();
+    if agent {
+        out.push(gemini_declaration(spec(AGENT_TOOL)));
+    }
+    out
+}
 pub fn fish_tool(index: usize) -> Value {
-    let (name, description, arg) = TOOLS[index];
+    spec(TOOLS[index])
+}
+fn spec((name, description, arg): (&str, &str, &str)) -> Value {
     let mut props = json!({});
     let mut required = Vec::new();
     if !arg.is_empty() {
@@ -32,7 +57,9 @@ pub fn fish_tool(index: usize) -> Value {
         "parameters":{"type":"object","properties":props,"required":required,"additionalProperties":false}})
 }
 pub fn gemini_function(index: usize) -> Value {
-    let tool = fish_tool(index);
+    gemini_declaration(fish_tool(index))
+}
+fn gemini_declaration(tool: Value) -> Value {
     let mut properties = tool["parameters"]["properties"].clone();
     for value in properties.as_object_mut().unwrap().values_mut() {
         value["type"] = json!("STRING");
@@ -53,10 +80,7 @@ pub fn schema_for(name: &str) -> Value {
     fish_tool(i)["parameters"].clone()
 }
 pub fn argument<'a>(name: &str, args: &'a Value) -> Result<&'a str> {
-    let (_, _, key) = TOOLS
-        .iter()
-        .find(|t| t.0 == name)
-        .context("Unknown local tool")?;
+    let (_, _, key) = entry(name).context("Unknown local tool")?;
     let obj = args.as_object().context("Expected an argument object")?;
     ensure!(
         obj.keys()
@@ -112,6 +136,13 @@ pub(crate) async fn client_tool_in_call(
         "research_with_firecrawl" => {
             rt.voice_research(input, args["mode"].as_str().unwrap_or("auto"), chat)
                 .await?
+        }
+        "delegate_to_claude_code" => {
+            ensure!(
+                rt.preferences().claude_agent_enabled(),
+                "Turn on Claude Code agent under Connections > Execution"
+            );
+            rt.voice_claude_agent(input, chat).await?
         }
         "run_desktop_task" => match chat {
             Some(chat) => rt.voice_desktop(input, chat).await?,
