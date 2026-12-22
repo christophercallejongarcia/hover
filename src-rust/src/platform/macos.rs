@@ -30,6 +30,7 @@ extern "C" {
     fn rd_displays(list_windows: bool) -> *mut c_char;
     fn rd_place_launch(pid: i32, wid: u32, display: u32, document: *const c_char) -> bool;
     fn rd_browser_executable(bundle: *const c_char) -> *mut c_char;
+    fn rd_default_browser() -> *mut c_char;
     fn rd_region() -> *mut c_char;
     fn rd_free(ptr: *mut c_char);
     fn rd_permissions() -> i32;
@@ -70,6 +71,43 @@ fn decode<T: DeserializeOwned>(raw: *mut c_char) -> Option<T> {
         rd_free(raw);
         result
     }
+}
+/// The chosen Chrome profile, when this page is going to Chrome: named
+/// explicitly or as the default browser. Other browsers are left alone.
+fn chrome_profile_for(browser: Option<&str>) -> Option<String> {
+    let profile = crate::navigation::chrome_profile()?;
+    let chrome = match browser {
+        Some(name) => crate::navigation::same_app("Google Chrome", name),
+        None => decode::<[String; 1]>(unsafe { rd_default_browser() })
+            .is_some_and(|[bundle]| bundle == "com.google.Chrome"),
+    };
+    chrome.then_some(profile)
+}
+/// Chrome hands the request to its running instance, which opens the page in
+/// that profile's window. The URL stays one argument after "--".
+fn open_in_chrome_profile(url: &str, profile: &str) -> Result<()> {
+    ensure!(
+        crate::settings::valid_chrome_profile(profile),
+        "Invalid Chrome profile"
+    );
+    let status = std::process::Command::new("/usr/bin/open")
+        .args([
+            "-na",
+            "Google Chrome",
+            "--args",
+            &format!("--profile-directory={profile}"),
+            "--",
+            url,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("Could not start Google Chrome")?;
+    ensure!(
+        status.success(),
+        "Could not open the page in Google Chrome. Check that it is installed."
+    );
+    Ok(())
 }
 static MONITOR: OnceLock<Arc<Interlock>> = OnceLock::new();
 static LISTENER_STATE: LazyLock<(Mutex<bool>, Condvar)> =
@@ -552,11 +590,18 @@ impl DesktopDriver for Native {
         let [executable] = decode::<[String; 1]>(unsafe { rd_browser_executable(bundle.as_ptr()) })
             .with_context(|| format!("{browser} is not installed"))?;
         // The browser forwards the new-window request to its existing instance.
-        // Pass the URL as a separate argument after "--" and leave the profile alone.
+        // Pass the URL as a separate argument after "--". Use the chosen
+        // Chrome profile, if any; otherwise leave the profile alone.
+        let mut args = vec!["--new-window".to_owned()];
+        if browser == "Google Chrome" {
+            if let Some(profile) = crate::navigation::chrome_profile() {
+                args.push(format!("--profile-directory={profile}"));
+            }
+        }
+        args.extend(["--".to_owned(), url.to_owned()]);
         thread::spawn({
-            let url = url.to_string();
             let mut child = std::process::Command::new(executable)
-                .args(["--new-window", "--", &url])
+                .args(&args)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -582,6 +627,9 @@ impl DesktopDriver for Native {
                 && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
             "Use an http or https URL"
         );
+        if let Some(profile) = chrome_profile_for(None) {
+            return open_in_chrome_profile(url, &profile);
+        }
         if let Ok(c_url) = CString::new(url) {
             if unsafe { rd_open_url(c_url.as_ptr(), std::ptr::null(), false) } {
                 return Ok(());
@@ -605,6 +653,9 @@ impl DesktopDriver for Native {
         let Some(browser) = browser else {
             return self.open_url(url);
         };
+        if let Some(profile) = chrome_profile_for(Some(browser)) {
+            return open_in_chrome_profile(url, &profile);
+        }
         if let (Ok(c_url), Ok(c_app)) = (CString::new(url), CString::new(browser)) {
             if unsafe { rd_open_url(c_url.as_ptr(), c_app.as_ptr(), false) } {
                 return Ok(());

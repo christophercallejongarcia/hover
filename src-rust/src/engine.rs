@@ -1392,6 +1392,7 @@ impl Runtime {
     ) -> Result<Self> {
         prefs.validate()?;
         guard::set_incognito_shield(prefs.incognito_shield);
+        crate::navigation::set_chrome_profile(&prefs.chrome_profile);
         Ok(Self {
             #[cfg(feature = "desktop")]
             catalog: Default::default(),

@@ -35,6 +35,8 @@ ${sw('screen', 'Read the active window', 'Allow your model and Decision 2 to see
 ${sw('incognito_shield', 'Incognito shield', 'Avoid reading anything in Incognito, InPrivate or Private Browsing windows: no text, controls, URLs or screenshots.')}
 ${sw('pixels', 'Include window images', 'Share a screenshot when possible. Hide private content before you start.')}
 ${sw('thumbnails', 'Save local previews', 'Keep small screenshots in your activity log. Exports include these images.')}
+<div class="field-grid">${field('chrome_profile', 'Chrome profile folder', 'Last used profile', 'maxlength="64"')}</div>
+<p class="hint">Open Chrome pages only in this profile, for example Default or Profile 1. Find the folder at chrome://version under Profile Path.</p>
 </div>
 <div class="group"><h2>System permissions</h2><p class="hint">Desktop control uses Accessibility and Input Monitoring. Access updates automatically. Images and voice are optional.</p>
 <div class="provider-line" id="repair-access" hidden><span><strong>Already enabled?</strong><small>Remove the old Hover entry, then add this copy.</small></span><button type="button" class="soft" data-action="reveal-app">Show Hover in Finder</button></div>
