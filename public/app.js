@@ -13,6 +13,7 @@ import {
   confirm,
   consoleView,
   voices,
+  configuredVoice,
   googleVoice,
   providers,
   executionChoice,
@@ -922,6 +923,12 @@ async function restartFishVoice(id, next) {
 async function toggleVoice() {
   if (floating && restartingFishVoice) return endVoice()
   if (preferenceChange) await preferenceChange
+  // Text only never opens the microphone. Pressing the mic asks for voice, so
+  // switch to the service whose key is already set instead of a silent picker.
+  const ready = state.prefs.voice === 'text' && !state.prefs.local_only && configuredVoice(state.prefs, state.keys)
+  if (ready && main) return send('voice_toggle')
+  // The call pill names the service, so the switch stays visible.
+  if (ready) await chooseModel('voice', ready)
   const p = state.prefs
   if (
     p.voice === 'text' ||
@@ -933,6 +940,7 @@ async function toggleVoice() {
     else if (p.voice === 'text' && !p.local_only) {
       showControls()
       focusChoice('#widget-voice')
+      notify('Voice is off. Choose a voice service, then press the mic again.')
     } else
       await showConsole('connections', googleVoice(p.voice) || p.voice === 'fish_realtime' ? 'keys' : 'voice')
     return
