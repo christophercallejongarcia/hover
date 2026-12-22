@@ -72,10 +72,31 @@ fn spoken_wait(left: Duration) -> String {
         }
     }
 }
+/// The local clock time a wait ends, such as "tomorrow at about 09:02".
+fn reset_clock(now: time::OffsetDateTime, left: Duration) -> String {
+    let at = now + left;
+    let day = if at.date() == now.date() {
+        String::new()
+    } else if Some(at.date()) == now.date().next_day() {
+        "tomorrow ".into()
+    } else {
+        format!("on {} ", at.weekday())
+    };
+    format!("{day}at about {:02}:{:02}", at.hour(), at.minute())
+}
 impl std::fmt::Display for RateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let provider = &self.provider;
-        let left = self.remaining().map(spoken_wait);
+        // A short wait needs no clock time. The local offset is also unknown
+        // on some systems, where the wait alone is still exact.
+        let left = self
+            .remaining()
+            .map(|left| match time::OffsetDateTime::now_local() {
+                Ok(now) if left >= Duration::from_secs(600) => {
+                    format!("{}, {}", spoken_wait(left), reset_clock(now, left))
+                }
+                _ => spoken_wait(left),
+            });
         match (self.daily, left) {
             (true, Some(left)) => write!(f, "{provider} has used its daily request limit for this API key. It resets in {left}. A paid plan with the provider raises the limit."),
             (true, None) => write!(f, "{provider} has used its daily request limit for this API key. Try again tomorrow, or raise the limit with a paid plan."),
@@ -1188,10 +1209,22 @@ mod tests {
     fn a_rate_limit_names_the_reset_without_echoing_the_provider() {
         let body = br#"{"error":{"message":"Rate limit exceeded for model x (limit: 5 requests per day on Free Tier). secret-detail","code":"too_many_requests"}}"#;
         let daily = RateLimited::read("Gemini Live Duplex", Some("68590"), body).to_string();
-        assert_eq!(daily, "Gemini Live Duplex has used its daily request limit for this API key. It resets in 19 h 4 min. A paid plan with the provider raises the limit.");
+        assert!(daily.starts_with("Gemini Live Duplex has used its daily request limit for this API key. It resets in 19 h 4 min"));
+        assert!(daily.ends_with(". A paid plan with the provider raises the limit."));
         assert!(!daily.contains("secret-detail"));
         let minute = RateLimited::read("Gemini", Some("42"), b"{}").to_string();
         assert_eq!(minute, "Gemini is rate limited. Try again in 42 s.");
+        // The notice also names the clock time, so nobody has to add it up.
+        let now = time::macros::datetime!(2026-12-22 13:58 +1);
+        let clock = |secs| reset_clock(now, Duration::from_secs(secs));
+        assert_eq!(clock(68590), "tomorrow at about 09:01");
+        assert_eq!(clock(1800), "at about 14:28");
+        assert_eq!(clock(48 * 3600), "on Thursday at about 13:58");
+        if time::OffsetDateTime::now_local().is_ok() {
+            assert!(
+                daily.contains(" min, tomorrow at about ") || daily.contains(" min, at about ")
+            );
+        }
         let unknown = RateLimited::read("Gemini", Some("Wed, 21 Oct 2015 07:28:00 GMT"), b"");
         assert!(unknown.remaining().is_none());
         assert!(unknown

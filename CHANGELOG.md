@@ -19,8 +19,14 @@ All notable changes to Hover are documented here.
 - In YOLO mode Claude Code may read from Orca without a card. Every other Orca command needs your approval first.
 - When a tool fails for a reason Hover keeps on your computer, the voice now says that it did not work. It no longer makes up a cause.
 
+### Voice calls connect on networks with broken IPv6
+- A Gemini Live 1, Gemini 4 Live, Duplex socket or Fish Realtime call could hang in "Starting" and end with "Voice handshake timed out". On a network that advertises IPv6 but drops its packets, Hover tried the IPv6 addresses one after another and never reached the working IPv4 address in time. Hover now starts the next address after 250 ms and uses the first one that answers. A call that needed more than 16 seconds now connects in under a second.
+- Space no longer starts a call. A stray Space outside a text field placed a call with the provider. Space still interrupts a reply or mutes a running call, and the mic button starts one.
+- The mute button appears once a call is connected. During setup it only cancelled the call with "Voice setup cancelled", and it looked like the mic that had just been pressed.
+- `cargo run --example voice_call` places a Gemini Live 1 call through Hover's voice engine without a window, microphone or speakers. It prints the setup time, what was heard, the reply and each tool.
+
 ### Voice limits and diagnostics
-- When Google refuses a voice call with 429, Hover now says which limit applies and when it resets, for example "Gemini Live Duplex has used its daily request limit for this API key. It resets in 19 h 4 min." Until then a new attempt shows the same notice and sends no request with that key. Another key is asked normally.
+- When Google refuses a voice call with 429, Hover now says which limit applies and when it resets, for example "Gemini Live Duplex has used its daily request limit for this API key. It resets in 19 h 4 min, tomorrow at about 09:01." Until then a new attempt shows the same notice and sends no request with that key. Another key is asked normally.
 - A Gemini Live call that the server ends, for example on a spent quota, now ends with a visible message. Before, it ended as a normal "Call ended".
 - A repeated error shows as one line in the panel feed.
 - Hover writes a short voice log to `voice.log` in its data folder. It records service, setup time, mic packets per turn, whether speech was heard, reply audio and close codes. It never records transcripts, audio, tool arguments, provider error text or keys.

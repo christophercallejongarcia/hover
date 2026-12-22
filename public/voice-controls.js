@@ -244,7 +244,7 @@ export function voiceControls({ floating, send, read, readSpectra, state, save, 
     }).catch(() => {})
   }
   function update() {
-    const { active, muted } = read()
+    const { active, muted, ready } = read()
     const service = state().prefs.voice
     const timeBilled = active && ['duplex', 'fish_realtime'].includes(service)
     if (active && !tick) {
@@ -264,7 +264,9 @@ export function voiceControls({ floating, send, read, readSpectra, state, save, 
       ? (service === 'duplex' ? 'Google' : 'Fish Audio') +
         ' bills connected time, even on mute. End the call to stop billing.'
       : 'Call duration'
-    mute.hidden = !active
+    // Nothing can be muted while a call connects. Until then this button
+    // would only cancel the call, and it looks like the mic that started it.
+    mute.hidden = !active || !ready
     mute.title = muted ? 'Unmute microphone' : 'Mute microphone'
     mute.setAttribute('aria-label', mute.title)
     mute.setAttribute('aria-pressed', String(!!muted))

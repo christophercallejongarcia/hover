@@ -1557,6 +1557,7 @@ async function init() {
         id: floating ? voice.id : voiceSession,
         text: voiceText,
         muted: floating ? voice.muted : muted,
+        ready: floating ? !!voice.ready : connected,
       }
     },
     navigate: (panel = 'voice') =>
@@ -1800,12 +1801,12 @@ async function init() {
       !$('dialog[open]')
     ) {
       if (main && ui.active() === 'studio') return
-      if (state?.prefs.voice === 'text') return
+      // Space interrupts or mutes a running call. It never starts one. A
+      // stray key outside a field would place a call with the provider.
+      if (floating ? !voice.open : !connected) return
       e.preventDefault()
-      if (floating && voice.open) {
-        voice.stopSpeaking()
-      } else if (main && connected) protect(null, () => send('voice_interrupt'))
-      else protect(null, toggleVoice)
+      if (floating) voice.stopSpeaking()
+      else protect(null, () => send('voice_interrupt'))
     }
   })
 }
