@@ -2241,8 +2241,8 @@ env > "$HOME/environment"
 IFS= read -r task
 printf '%s\n' "$task" > "$HOME/task"
 echo '{"type":"system","subtype":"init"}'
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"orca task list"}}]}}'
-echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"orca task list"}}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"orca bot item list --json"}}]}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"orca bot item list --json"}}}'
 IFS= read -r answer
 printf '%s\n' "$answer" >> "$HOME/answers"
 echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push origin main"}}}'
@@ -2276,7 +2276,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Orca i
         assert!(!args.contains("dangerously"));
         assert!(fs::read_to_string(tmp.path().join("task"))
             .unwrap()
-            .contains(r#""content":"list my open Orca items""#));
+            .contains(r#""content":"Which Orca items do I have open?""#));
         let answers = fs::read_to_string(tmp.path().join("answers")).unwrap();
         let answers: Vec<serde_json::Value> = answers
             .lines()
@@ -2306,8 +2306,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Orca i
         },
     );
     lab.rt.select_mode(Mode::Yolo, false).unwrap();
-    let job = lab.start("Ask Claude Code to list my open Orca items", Origin::Local);
-    // The routine listing runs without a card. The push still needs one.
+    // A question that names one of the user's tools needs no hand-off phrase.
+    let job = lab.start("Which Orca items do I have open?", Origin::Local);
+    // Reading from Orca runs without a card. The push still needs one.
     let mut card = None;
     for _ in 0..1000 {
         card = lab.rt.card();

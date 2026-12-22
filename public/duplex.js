@@ -1,10 +1,13 @@
 import { speechAnalyser } from './speech-spectrum.js'
 import { DirectAudio, offerWithRoute } from './duplex-audio.js'
-import { tools as voiceTools } from './voice-tools.js'
+import { tools as voiceTools, agentTool } from './voice-tools.js'
 // WebRTC carries audio only. The native process owns Google authorization,
 // interaction identity and the local capability checks on every tool call.
 const stop = 'pause_or_stop_agent'
-const tools = new Set(voiceTools)
+// Left with a bare failure, a speech model makes up a cause and says it.
+const noReason =
+  'The tool did not finish and Hover gave no reason. Say that it did not work. Do not guess a cause.'
+const tools = new Set([...voiceTools, agentTool])
 const open = (channel) => channel?.readyState === 'open'
 async function waitForClose(done, delay) {
   let timeout
@@ -253,7 +256,7 @@ export class DuplexPeer {
       reply.result = await this.send('voice_tool', { id: this.id, callId, name, args: args ?? {} })
     } catch {
       reply.is_error = true
-      reply.result = { error: 'Tool stopped or unavailable' }
+      reply.result = { error: noReason }
     }
     if (this.ending || generation !== this.toolGeneration) return
     if (this.direct) return this.direct.input('duplex_result', JSON.stringify(reply))

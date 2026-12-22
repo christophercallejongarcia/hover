@@ -65,6 +65,11 @@ pub(crate) fn instructions_for(native: bool, agent: bool) -> String {
     text
 }
 
+/// What a speech model hears when a tool fails for a reason Hover keeps
+/// local. Left with a bare failure, a model makes up a cause and says it.
+const NO_REASON: &str =
+    "The tool did not finish and Hover gave no reason. Say that it did not work. Do not guess a cause.";
+
 // Send only fixed access instructions to the speech provider. Other errors
 // can contain window names, URLs or provider details.
 fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
@@ -811,8 +816,8 @@ impl Voice {
                             continue;
                         }
                         answer.unwrap_or_else(|error| {
-                            let message = access_error(&name, &error)
-                                .map_or("Tool stopped or unavailable", |issue| issue.1);
+                            let message =
+                                access_error(&name, &error).map_or(NO_REASON, |issue| issue.1);
                             json!({"error":message})
                         })
                     }
@@ -1086,6 +1091,10 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::{engine::Network, platform::Native, settings::Prefs};
+    #[test]
+    fn both_voice_transports_tell_the_model_not_to_guess_a_cause() {
+        assert!(include_str!("../../public/duplex.js").contains(NO_REASON));
+    }
     #[test]
     fn voice_forwards_only_known_access_failures() {
         let blocked = anyhow::anyhow!("Allow Accessibility for Hover to read controls. You can still open apps and search the web.");

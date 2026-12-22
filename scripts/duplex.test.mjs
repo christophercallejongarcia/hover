@@ -230,6 +230,34 @@ test('Stop preempts pending tools and stale results cannot replay after cancella
     ['stop', 'next'],
   )
 })
+test('A Claude Code hand-off reaches Hover and its summary returns to the model', async (t) => {
+  const calls = []
+  const { peer, pcs } = rig(t, async (op, obj) => {
+    if (op === 'voice_offer') return { sdp: 'answer' }
+    calls.push([op, obj.name, obj.args])
+    return { answer: 'Two Orca tasks are open.' }
+  })
+  await peer.attach()
+  peer.setMuted(false)
+  const task = { task: 'Which Orca tasks do I have open?' }
+  await peer.invoke({ name: 'delegate_to_claude_code', call_id: 'agent', arguments: task })
+  assert.deepEqual(calls, [['voice_tool', 'delegate_to_claude_code', task]])
+  assert.deepEqual(pcs[0].remote.output, [
+    {
+      event_type: 'function_result',
+      call_id: 'agent',
+      name: 'delegate_to_claude_code',
+      is_error: false,
+      result: { answer: 'Two Orca tasks are open.' },
+    },
+  ])
+  // A name Hover never offered is refused here, with no cause to repeat.
+  await peer.invoke({ name: 'run_shell_command', call_id: 'unknown', arguments: {} })
+  assert.equal(calls.length, 1)
+  const refused = pcs[0].remote.output[1]
+  assert.equal(refused.is_error, true)
+  assert.match(refused.result.error, /gave no reason.*Do not guess a cause/)
+})
 test('Mute survives speaker and turn events in the unified voice controls', async () => {
   const states = []
   const c = new Conversation(
