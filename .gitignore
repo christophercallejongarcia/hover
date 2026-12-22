@@ -36,3 +36,5 @@
 *.key
 *.keychain-db
 __pycache__/
+# Local agent tool logs
+.claude/claudex/

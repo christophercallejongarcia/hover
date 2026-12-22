@@ -1,5 +1,5 @@
 use super::*;
-use crate::guard::{incognito_shield_enabled, private_frame, private_window};
+use crate::guard::{private_frame, private_window};
 use anyhow::{bail, Context};
 use serde::de::DeserializeOwned;
 use std::{
@@ -44,6 +44,7 @@ extern "C" {
     fn rd_hit(pid: i32, wid: u32, x: f64, y: f64) -> i32;
     fn rd_post_info(pid: i32) -> *mut c_char;
     fn rd_window_private(pid: i32, x: f64, y: f64, w: f64, h: f64) -> bool;
+    fn rd_window_title(pid: i32, x: f64, y: f64, w: f64, h: f64) -> *mut c_char;
     fn rd_ax(pid: i32, x: f64, y: f64, w: f64, h: f64, expected: *const c_char) -> *mut c_char;
     fn rd_capture(
         wid: u32,
@@ -252,9 +253,28 @@ impl Native {
             retry.is_none_or(|expected| *expected == win),
             "Front window changed during capture"
         );
+        // Say which profile is in front. The native checks below refuse it
+        // on every other path as well.
+        if win.app == "Google Chrome" {
+            if let Some(profiles) = crate::navigation::chrome_profiles() {
+                let title: Option<[String; 1]> = decode(unsafe {
+                    rd_window_title(
+                        win.pid as i32,
+                        win.bounds.x,
+                        win.bounds.y,
+                        win.bounds.w,
+                        win.bounds.h,
+                    )
+                });
+                let title = title.as_ref().map(|[title]| title.as_str());
+                if let Some(why) = crate::guard::other_chrome_profile(title, &profiles) {
+                    self.release_capture();
+                    bail!(why);
+                }
+            }
+        }
         if private_window(&win)
-            || (incognito_shield_enabled()
-                && crate::navigation::is_browser(&win.app)
+            || (crate::navigation::is_browser(&win.app)
                 && unsafe {
                     rd_window_private(
                         win.pid as i32,

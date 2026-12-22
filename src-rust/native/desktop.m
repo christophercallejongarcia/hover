@@ -413,26 +413,29 @@ static CGDirectDisplayID displayForRect(CGRect window) {
     return displayForRectCached(window, &snap);
 }
 static bool fullScreenWindowAt(pid_t pid, CGRect bounds);
-// A full-screen app keeps its toolbar in a window of its own above the
-// document window. That strip has no title and no controls to read, so the
-// window the user is looking at is the full-screen one below it.
+// A full-screen app keeps its toolbar in windows of their own above the
+// document window. Such a strip has no title and no controls to read, so
+// the window the user is looking at is the full-screen one below it.
+static bool toolbarStrip(NSDictionary *window, CGRect screen) {
+    CGRect r = windowRect(window);
+    return ![window[(id)kCGWindowName] length] && fabs(r.size.width - screen.size.width) <= 2 &&
+           r.size.height * 2 <= screen.size.height;
+}
 static NSDictionary *documentWindow(NSArray *windows, NSUInteger at, NSDictionary *info) {
-    if ([info[@"title"] length]) return info;
     CGRect strip = windowRect(windows[at]);
     CGDirectDisplayID display = displayForRect(strip);
     if (!display) return info;
     CGRect screen = CGDisplayBounds(display);
-    if (fabs(strip.size.width - screen.size.width) > 2 || strip.size.height * 2 > screen.size.height)
-        return info;
+    if (!toolbarStrip(windows[at], screen)) return info;
     pid_t pid = [info[@"pid"] intValue];
     for (NSUInteger i = at + 1; i < windows.count; i++) {
         if ([windows[i][(id)kCGWindowOwnerPID] intValue] != pid) continue;
         NSDictionary *below = windowInfo(windows[i]);
-        if (!below) continue;
+        // The tab strip, the toolbar and the bookmarks bar can each be one.
+        if (!below || toolbarStrip(windows[i], screen)) continue;
         CGRect r = windowRect(windows[i]);
         bool fills = fabs(r.size.width - screen.size.width) <= 2 &&
-                     fabs(CGRectGetMaxY(r) - CGRectGetMaxY(screen)) <= 2 &&
-                     r.origin.y >= strip.origin.y && r.size.height > strip.size.height;
+                     fabs(CGRectGetMaxY(r) - CGRectGetMaxY(screen)) <= 2 && r.origin.y >= strip.origin.y;
         return fills && fullScreenWindowAt(pid, r) ? below : info;
     }
     return info;
@@ -738,6 +741,25 @@ static bool browserWindowIsPrivate(AXUIElementRef window) {
     }
     return false;
 }
+// Set when a Chrome profile is chosen. It is given a Chrome window's
+// accessible title, where Chrome names the profile, and says whether the
+// window is outside that profile.
+static bool (*_Atomic chromeWindowFilter)(const char *);
+void rd_set_chrome_window_filter(bool (*filter)(const char *)) { atomic_store(&chromeWindowFilter, filter); }
+static bool chromeWindowInOtherProfile(AXUIElementRef window) {
+    bool (*filter)(const char *) = atomic_load(&chromeWindowFilter);
+    pid_t pid = 0;
+    if (!filter || !window || AXUIElementGetPid(window, &pid) != kAXErrorSuccess) return false;
+    NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (![owner.bundleIdentifier isEqual:@"com.google.Chrome"]) return false;
+    return filter(validText(attribute(window, @"AXTitle")).UTF8String ?: "");
+}
+// A window Hover must not read: private while the shield is on, or a Chrome
+// window outside the chosen profile.
+static bool browserWindowExcluded(AXUIElementRef window) {
+    return (atomic_load(&incognitoShieldOn) && browserWindowIsPrivate(window)) ||
+           chromeWindowInOtherProfile(window);
+}
 char *rd_launch_info(uint32_t expectedBrowser) {
     @autoreleasepool {
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -760,7 +782,7 @@ char *rd_launch_info(uint32_t expectedBrowser) {
             if (win) {
                 AXUIElementRef window = (__bridge AXUIElementRef)win;
                 title = validText(attribute(window, @"AXTitle"));
-                if (!atomic_load(&incognitoShieldOn) || !browserWindowIsPrivate(window))
+                if (!browserWindowExcluded(window))
                     document = documentAddress(window);
                 else
                     title = @"";
@@ -1081,7 +1103,7 @@ char *rd_browser_page(bool readLinks, uint32_t display) {
         if (!window) { CFRelease(app); return NULL; }
         AXUIElementRef focused = (__bridge AXUIElementRef)window;
         NSString *title = validText(attribute(focused, @"AXTitle"));
-        if (atomic_load(&incognitoShieldOn) && browserWindowIsPrivate(focused)) {
+        if (browserWindowExcluded(focused)) {
             CFRelease(app);
             return NULL;
         }
@@ -1229,7 +1251,7 @@ bool rd_place_launch(int pid, uint32_t wid, uint32_t display, const char *docume
         CGRect bounds = axBounds(window);
         NSString *expected = [NSString stringWithUTF8String:document];
         if (CGRectIsEmpty(bounds) || ![attribute(window, @"AXSubrole") isEqual:@"AXStandardWindow"] ||
-            (atomic_load(&incognitoShieldOn) && browserWindowIsPrivate(window)) ||
+            browserWindowExcluded(window) ||
             (expected.length && ![documentAddress(window) isEqual:expected])) {
             CFRelease(app);
             return false;
@@ -1302,7 +1324,7 @@ char *rd_post_info(int pid) {
         if (!win)
             return NULL;
         AXUIElementRef window = (__bridge AXUIElementRef)win;
-        if (atomic_load(&incognitoShieldOn) && browserWindowIsPrivate(window)) return NULL;
+        if (browserWindowExcluded(window)) return NULL;
         NSString *title = validText(attribute(window, @"AXTitle"));
         if ([title localizedCaseInsensitiveContainsString:@"private"] ||
             [title localizedCaseInsensitiveContainsString:@"incognito"])
@@ -1356,15 +1378,32 @@ static double rectIoU(CGRect a, CGRect b) {
 // window must not be replaced with another window from the same process.
 bool rd_window_private(int pid, double x, double y, double w, double h) {
     @autoreleasepool {
-        if (!atomic_load(&incognitoShieldOn)) return false;
-        if (!AXIsProcessTrusted() || pid <= 0) return true;
+        // An incomplete check cannot clear a window while the shield is on.
+        // The profile check has its own answer for a window it cannot read.
+        bool shield = atomic_load(&incognitoShieldOn);
+        if (!shield && !atomic_load(&chromeWindowFilter)) return false;
+        if (!AXIsProcessTrusted() || pid <= 0) return shield;
         AXUIElementRef app = AXUIElementCreateApplication(pid);
-        if (!app) return true;
+        if (!app) return shield;
         AXUIElementSetMessagingTimeout(app, 0.08);
         id win = standardWindowForBounds(app, @{@"bounds" : box(CGRectMake(x, y, w, h))});
-        bool blocked = browserWindowIsPrivate((__bridge AXUIElementRef)win);
+        bool blocked = browserWindowExcluded((__bridge AXUIElementRef)win);
         CFRelease(app);
         return blocked;
+    }
+}
+// The accessible title of the normal window with these bounds. Chrome names
+// the window's profile there. Nothing of the page is read.
+char *rd_window_title(int pid, double x, double y, double w, double h) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || pid <= 0) return NULL;
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return NULL;
+        AXUIElementSetMessagingTimeout(app, 0.08);
+        id win = standardWindowForBounds(app, @{@"bounds" : box(CGRectMake(x, y, w, h))});
+        NSString *title = win ? validText(attribute((__bridge AXUIElementRef)win, @"AXTitle")) : nil;
+        CFRelease(app);
+        return title.length ? encoded(@[ title ]) : NULL;
     }
 }
 char *rd_ax(int pid, double x, double y, double w, double h, const char *expectedPost) {
@@ -2264,7 +2303,7 @@ static NSArray *focusedBrowserTabs(int pid, uint32_t wid, BOOL input) {
     if (!focusedBrowserMatchesWindow(pid, wid, window)) return nil;
     NSRunningApplication *browser = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!isBrowserBundle(browser.bundleIdentifier)) return nil;
-    if (atomic_load(&incognitoShieldOn) && browserWindowIsPrivate(focused)) return nil;
+    if (browserWindowExcluded(focused)) return nil;
 
     NSMutableArray *queue = [NSMutableArray arrayWithObject:window];
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
