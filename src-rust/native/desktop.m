@@ -9,6 +9,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <Vision/Vision.h>
 #import <libproc.h>
+#import <objc/runtime.h>
 #import <os/lock.h>
 #import <signal.h>
 #import <stdatomic.h>
@@ -44,10 +45,73 @@ void rd_track_overlay(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
     onMain(^{ atomic_store(&overlayWindowNumber, window ? window.windowNumber : 0); });
 }
+// The window server keeps a regular app's windows out of another app's
+// full-screen Space, whatever their level or collection behavior. Moving the
+// widget onto a display that shows such a Space drops it behind that app.
+// Only a nonactivating panel may join that Space. A window must become a
+// panel inside its initializer: WebKit observes the window once the webview
+// moves in, and the observed class can no longer change. NSPanel adds no
+// instance variables, so the window keeps its layout under a panel subclass
+// that carries the original class's methods.
+static Class overlayPanelClass(Class base) {
+    NSString *name = [NSStringFromClass(base) stringByAppendingString:@"OverlayPanel"];
+    Class panel = NSClassFromString(name);
+    if (panel) return panel;
+    panel = objc_allocateClassPair(NSPanel.class, name.UTF8String, 0);
+    if (!panel) return nil;
+    for (Class c = base; c && c != NSWindow.class; c = class_getSuperclass(c)) {
+        unsigned count = 0;
+        Method *methods = class_copyMethodList(c, &count);
+        for (unsigned i = 0; i < count; i++)
+            class_addMethod(panel, method_getName(methods[i]), method_getImplementation(methods[i]),
+                            method_getTypeEncoding(methods[i]));
+        free(methods);
+    }
+    // A later style change must not make the panel activating.
+    SEL setStyle = @selector(setStyleMask:);
+    IMP inner = class_getMethodImplementation(panel, setStyle);
+    IMP keep = imp_implementationWithBlock(^(NSWindow *window, NSWindowStyleMask mask) {
+        ((void (*)(id, SEL, NSWindowStyleMask))inner)(window, setStyle,
+                                                      mask | NSWindowStyleMaskNonactivatingPanel);
+    });
+    class_replaceMethod(panel, setStyle, keep,
+                        method_getTypeEncoding(class_getInstanceMethod(NSWindow.class, setStyle)));
+    objc_registerClassPair(panel);
+    return panel;
+}
+typedef id (*WindowInit)(id, SEL, NSRect, NSWindowStyleMask, NSBackingStoreType, BOOL);
+// The next window created while armed starts as a nonactivating overlay panel.
+void rd_overlay_panels(bool armed) {
+    onMain(^{
+        static WindowInit windowInit;
+        static IMP panelInit;
+        SEL sel = @selector(initWithContentRect:styleMask:backing:defer:);
+        Method method = class_getInstanceMethod(NSWindow.class, sel);
+        if (!panelInit) {
+            if (class_getInstanceSize(NSPanel.class) != class_getInstanceSize(NSWindow.class)) return;
+            windowInit = (WindowInit)method_getImplementation(method);
+            panelInit = imp_implementationWithBlock(^id(NSWindow *window, NSRect rect, NSWindowStyleMask mask,
+                                                        NSBackingStoreType backing, BOOL defer) {
+                // Only the next window. NSPanel's initializer calls up to here.
+                method_setImplementation(method, (IMP)windowInit);
+                Class panel = [window isKindOfClass:NSPanel.class] ? nil : overlayPanelClass(object_getClass(window));
+                if (!panel) return windowInit(window, sel, rect, mask, backing, defer);
+                object_setClass(window, panel);
+                NSPanel *result = ((WindowInit)class_getMethodImplementation(NSPanel.class, sel))(
+                    window, sel, rect, mask | NSWindowStyleMaskNonactivatingPanel, backing, defer);
+                result.hidesOnDeactivate = NO;
+                result.collectionBehavior |= NSWindowCollectionBehaviorFullScreenAuxiliary;
+                return result;
+            });
+        }
+        method_setImplementation(method, armed ? panelInit : (IMP)windowInit);
+    });
+}
 bool rd_widget_active(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
     __block bool active = false;
-    onMain(^{ active = NSApp.active && window.keyWindow; });
+    // A nonactivating panel can be key while another app stays active.
+    onMain(^{ active = window.keyWindow; });
     return active;
 }
 
