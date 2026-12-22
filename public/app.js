@@ -407,6 +407,9 @@ function renderFeed() {
 }
 function pushFeed(item) {
   if (!floating) return
+  // A repeated failure, such as a provider limit on each retry, stays one line.
+  const prior = feedItems.at(-1)
+  if (item.kind === 'error' && prior?.kind === 'error' && prior.text === item.text) feedItems.pop()
   feedItems.push(item)
   if (item.image) {
     const images = feedItems.filter((entry) => entry.image)

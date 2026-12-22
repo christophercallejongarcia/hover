@@ -26,30 +26,139 @@ pub fn http() -> Client {
         .build()
         .expect("HTTP client")
 }
+/// A provider refused a request with 429. Its text names the wait the
+/// provider asked for, so a person knows when to try again.
+#[derive(Debug, Clone)]
+pub struct RateLimited {
+    provider: String,
+    daily: bool,
+    until: Option<std::time::Instant>,
+}
+impl RateLimited {
+    fn read(provider: &str, retry_after: Option<&str>, body: &[u8]) -> Self {
+        // Only fixed facts leave the body. Error text is never mirrored.
+        let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+        let daily = ["per day", "perday", "requests_per_day"]
+            .iter()
+            .any(|word| text.contains(word));
+        let wait = retry_after
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&secs| secs > 0)
+            .map(|secs| Duration::from_secs(secs.min(48 * 3600)));
+        Self {
+            provider: provider.to_owned(),
+            daily,
+            until: wait.map(|w| std::time::Instant::now() + w),
+        }
+    }
+    /// The time left before the provider accepts requests again.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.until
+            .map(|until| until.saturating_duration_since(std::time::Instant::now()))
+            .filter(|left| !left.is_zero())
+    }
+}
+fn spoken_wait(left: Duration) -> String {
+    let secs = (left.as_millis().div_ceil(1000) as u64).max(1);
+    match secs {
+        0..90 => format!("{secs} s"),
+        90..3600 => format!("{} min", secs.div_ceil(60)),
+        _ => {
+            let minutes = secs.div_ceil(60);
+            match minutes % 60 {
+                0 => format!("{} h", minutes / 60),
+                rest => format!("{} h {rest} min", minutes / 60),
+            }
+        }
+    }
+}
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let provider = &self.provider;
+        let left = self.remaining().map(spoken_wait);
+        match (self.daily, left) {
+            (true, Some(left)) => write!(f, "{provider} has used its daily request limit for this API key. It resets in {left}. A paid plan with the provider raises the limit."),
+            (true, None) => write!(f, "{provider} has used its daily request limit for this API key. Try again tomorrow, or raise the limit with a paid plan."),
+            (false, Some(left)) => write!(f, "{provider} is rate limited. Try again in {left}."),
+            (false, None) => write!(f, "{provider} returned 429 Too Many Requests. Rate limited, try again later"),
+        }
+    }
+}
+impl std::error::Error for RateLimited {}
+
+// An endpoint that told us to wait stays closed until then. Repeated starts
+// show the same notice without spending another request on the provider.
+static HOLDS: LazyLock<Mutex<HashMap<String, RateLimited>>> = LazyLock::new(Mutex::default);
+// A limit belongs to one credential. A new key must not inherit it.
+fn hold_key(provider: &str, request: &reqwest::Request) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut credential = std::collections::hash_map::DefaultHasher::new();
+    for name in ["x-goog-api-key", "authorization", "x-api-key"] {
+        request.headers().get(name).hash(&mut credential);
+    }
+    let url = request.url();
+    url.query_pairs()
+        .filter(|(name, _)| name == "key")
+        .for_each(|pair| pair.hash(&mut credential));
+    format!(
+        "{provider} {}{} {:x}",
+        url.host_str().unwrap_or_default(),
+        url.path(),
+        credential.finish()
+    )
+}
+fn held(key: &str) -> Option<RateLimited> {
+    let mut holds = HOLDS.lock().unwrap();
+    holds.retain(|_, hold| hold.remaining().is_some());
+    holds.get(key).cloned()
+}
+
 pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
     const LIMIT: usize = 32 * 1024 * 1024;
-    let mut response = req
+    let (client, built) = req
         .header(reqwest::header::ACCEPT_ENCODING, "gzip")
-        .send()
-        .await
-        .map_err(|e| {
-            anyhow!(
-                "{provider} {}",
-                if e.is_timeout() {
-                    "timed out"
-                } else {
-                    "could not connect"
-                }
-            )
-        })?;
+        .build_split();
+    let built = built.map_err(|_| anyhow!("{provider} could not connect"))?;
+    let hold = hold_key(provider, &built);
+    if let Some(limit) = held(&hold) {
+        return Err(limit.into());
+    }
+    let mut response = client.execute(built).await.map_err(|e| {
+        anyhow!(
+            "{provider} {}",
+            if e.is_timeout() {
+                "timed out"
+            } else {
+                "could not connect"
+            }
+        )
+    })?;
     let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let mut body = Vec::new();
+        while let Ok(Some(part)) = response.chunk().await {
+            if body.len() + part.len() > 65536 {
+                break;
+            }
+            body.extend_from_slice(&part);
+        }
+        let limit = RateLimited::read(provider, retry_after.as_deref(), &body);
+        if limit.remaining().is_some() {
+            HOLDS.lock().unwrap().insert(hold, limit.clone());
+        }
+        return Err(limit.into());
+    }
     if !status.is_success() {
         // Never mirror error bodies. A gateway may echo keys or private prompts.
         let why = match status.as_u16() {
             401 if provider == "Anthropic API" => "Update the Anthropic API key in Connections, or choose Claude subscription to use your CLI sign-in",
             401 | 403 => "Check your credentials or access",
             402 => "Check available credit",
-            429 => "Rate limited, try again later",
             400 | 422 => "The service rejected this request",
             409 => "Check the published version",
             _ => "Request failed",
@@ -1074,6 +1183,60 @@ mod tests {
         })
         .expect_err("a read waiting on a dialog returns the pending channel");
         assert_eq!(late.recv().ok(), Some(8));
+    }
+    #[test]
+    fn a_rate_limit_names_the_reset_without_echoing_the_provider() {
+        let body = br#"{"error":{"message":"Rate limit exceeded for model x (limit: 5 requests per day on Free Tier). secret-detail","code":"too_many_requests"}}"#;
+        let daily = RateLimited::read("Gemini Live Duplex", Some("68590"), body).to_string();
+        assert_eq!(daily, "Gemini Live Duplex has used its daily request limit for this API key. It resets in 19 h 4 min. A paid plan with the provider raises the limit.");
+        assert!(!daily.contains("secret-detail"));
+        let minute = RateLimited::read("Gemini", Some("42"), b"{}").to_string();
+        assert_eq!(minute, "Gemini is rate limited. Try again in 42 s.");
+        let unknown = RateLimited::read("Gemini", Some("Wed, 21 Oct 2015 07:28:00 GMT"), b"");
+        assert!(unknown.remaining().is_none());
+        assert!(unknown
+            .to_string()
+            .ends_with("Rate limited, try again later"));
+        assert_eq!(spoken_wait(Duration::from_secs(600)), "10 min");
+        assert_eq!(spoken_wait(Duration::from_secs(7200)), "2 h");
+    }
+    #[tokio::test]
+    async fn a_limited_endpoint_is_not_asked_again_until_it_resets() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/interactions", server.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = server.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"error":{"message":"limit: 5 requests per day on Free Tier"}}"#;
+                let reply = format!("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let client = http();
+        let call = |key: &'static str| {
+            request(
+                client
+                    .post(&url)
+                    .header("x-goog-api-key", key)
+                    .json(&serde_json::json!({})),
+                "Hold test",
+            )
+        };
+        for _ in 0..3 {
+            let error = call("free").await.unwrap_err();
+            let limit = error.downcast_ref::<RateLimited>().unwrap();
+            assert!(limit.daily && limit.remaining().is_some());
+            assert!(error.to_string().contains("resets in 1 h"));
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another key is a different quota and is asked normally.
+        assert!(call("paid").await.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
     #[test]
     fn normalized_bases_reject_credentials_and_non_loopback_local_hosts() {
