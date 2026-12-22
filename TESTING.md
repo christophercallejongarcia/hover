@@ -117,6 +117,13 @@ The example reads UI Automation controls only from the fixture window and takes 
 
 The Cargo examples in `src-rust/examples/` (`audio_check`, `discovery`, `shop_check`, `workflow`) call live configured providers using keys from `~/.env` and can incur API charges. Run them explicitly only when testing live integrations.
 
+`voice_call` places a Gemini Live 1 call through Hover's voice engine with no window, microphone or speakers. It tells a call that fails to connect apart from one that connects but hears or answers nothing. With `HOVER_DATA_DIR` set, Hover reads keys only from the file named by `HOVER_ENV_FILE`.
+
+```sh
+say -o /tmp/question.wav --data-format=LEI16@16000 "What is the capital of France?"
+HOVER_DATA_DIR=/tmp/hover-voice HOVER_ENV_FILE="$HOME/.env" cargo run --manifest-path src-rust/Cargo.toml --example voice_call -- --calls 2 clip /tmp/question.wav
+```
+
 ## 6. Launch, Platform and Measurement Checks
 
 | Command | What it proves | Needs |
