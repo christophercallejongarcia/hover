@@ -1838,6 +1838,25 @@ const run = async (engine) => {
         assert.equal((await calls('permission')).length, 0)
         assert.equal((await calls('voice_open')).length, 0)
         await action('mic')
+        // While the keychain has not answered, the mic says so and opens nothing.
+        await page.evaluate(() => {
+          lab.state.prefs.voice = 'gemini'
+          lab.state.keychain_wait = true
+          lab.state.needs = 'Waiting for keychain access. Choose Always Allow in the keychain dialog for Hover.'
+          lab.fire('settings', lab.state)
+        })
+        await action('controls')
+        assert.equal(await page.innerText('.status'), 'Waiting for keychain')
+        await action('mic')
+        assert.match(await page.innerText('#notice'), /Waiting for keychain access/)
+        assert.equal((await calls('voice_open')).length, 0)
+        await page.evaluate(() => {
+          lab.state.prefs.voice = 'text'
+          lab.state.keychain_wait = false
+          lab.state.needs = ''
+          lab.fire('settings', lab.state)
+        })
+        await action('controls')
         assert.equal((await calls('run')).length, 0)
         await page.evaluate(() => {
           lab.fire('state', { state: 'running' })

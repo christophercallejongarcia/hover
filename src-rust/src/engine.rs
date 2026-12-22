@@ -1380,6 +1380,9 @@ pub struct Runtime {
     stop_events: tokio::sync::watch::Sender<()>,
     pub web_alert: Mutex<Option<(Instant, String)>>,
     pub results: Mutex<crate::research::Results>,
+    /// The credential store has not answered yet. Keys from the store are
+    /// missing until it does, so the UI says why instead of "Add a key".
+    pub keychain_wait: std::sync::atomic::AtomicBool,
 }
 impl Runtime {
     pub fn new(
@@ -1417,6 +1420,7 @@ impl Runtime {
             stop_events: tokio::sync::watch::channel(()).0,
             web_alert: Mutex::new(None),
             results: Mutex::default(),
+            keychain_wait: Default::default(),
         })
     }
     pub fn session(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
@@ -1476,7 +1480,9 @@ impl Runtime {
         let k = self.secrets();
         // What the chosen execution model still needs, in plain words, or
         // nothing. The bar shows this instead of "Ready" on a fresh install.
+        let keychain_wait = self.keychain_wait.load(std::sync::atomic::Ordering::SeqCst);
         let needs = match p.vessel {
+            _ if keychain_wait => crate::settings::KEYCHAIN_WAIT,
             Vessel::Gemini | Vessel::Carbon if !k.present("google") => {
                 "Add a Google API key, or choose another model in Connections"
             }
@@ -1495,7 +1501,7 @@ impl Runtime {
             _ => "",
         };
         json!({"prefs":p,"settings_recovery":p.recovery,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
-               "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs,"appearance":crate::theme::appearance(p.theme)})
+               "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs,"keychain_wait":keychain_wait,"appearance":crate::theme::appearance(p.theme)})
     }
     pub async fn interruptible<T>(
         &self,

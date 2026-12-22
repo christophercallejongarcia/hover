@@ -627,7 +627,7 @@ function renderStatus() {
   const setupStatus = floating && widgetView === 'setup' && accessPrompt(state, '', true).label
   const msg =
     {
-      idle: live ? voiceText || 'Voice on' : setupStatus || (state?.needs ? 'Set up a model' : 'Ready'),
+      idle: live ? voiceText || 'Voice on' : setupStatus || (state?.keychain_wait ? 'Waiting for keychain' : state?.needs ? 'Set up a model' : 'Ready'),
       review: 'Review action',
       paused: 'Paused by input',
       running: statusStep || 'Working',
@@ -922,6 +922,9 @@ async function restartFishVoice(id, next) {
 async function toggleVoice() {
   if (floating && restartingFishVoice) return endVoice()
   if (preferenceChange) await preferenceChange
+  // Stored keys are missing until the keychain answers. Say so before the
+  // microphone opens instead of starting a call that cannot connect.
+  if (state.keychain_wait) return notify(state.needs)
   const p = state.prefs
   if (
     p.voice === 'text' ||

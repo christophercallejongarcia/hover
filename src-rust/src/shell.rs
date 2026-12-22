@@ -1826,7 +1826,19 @@ fn windows(app: &AppHandle) -> Result<()> {
 }
 fn startup(app: &AppHandle) -> Result<()> {
     let dir = settings::data_dir();
-    let (mut prefs, keys) = settings::load_prefs_and_keys(&dir, settings::use_vault());
+    let use_vault = settings::use_vault();
+    let loading = {
+        let dir = dir.clone();
+        settings::load_within(Duration::from_millis(1500), move || {
+            settings::load_prefs_and_keys(&dir, use_vault)
+        })
+    };
+    // A keychain dialog can sit behind other windows. Start with the keys
+    // outside the store and say why the stored ones are missing.
+    let (late, (mut prefs, keys)) = match loading {
+        Ok(loaded) => (None, loaded),
+        Err(late) => (Some(late), settings::load_prefs_and_keys(&dir, false)),
+    };
     if prefs.agent_id.is_empty() {
         prefs.agent_id = keys.agent.clone();
     }
@@ -1841,6 +1853,43 @@ fn startup(app: &AppHandle) -> Result<()> {
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
     )?);
     rt.attach_catalog(app.clone());
+    if let Some(late) = late {
+        rt.keychain_wait.store(true, Ordering::SeqCst);
+        let rt = rt.clone();
+        std::thread::spawn(move || {
+            let Ok((loaded, stored)) = late.recv() else {
+                return;
+            };
+            // Swap credentials only between tasks and calls.
+            let _change = loop {
+                match rt.edit() {
+                    Ok(guard) => break guard,
+                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                }
+            };
+            let p = rt.preferences();
+            let same_endpoints = (
+                &p.compatible_url,
+                p.compatible_protocol,
+                &p.local_url,
+                p.local_protocol,
+            ) == (
+                &loaded.compatible_url,
+                loaded.compatible_protocol,
+                &loaded.local_url,
+                loaded.local_protocol,
+            );
+            let keys = if same_endpoints {
+                stored
+            } else {
+                settings::Keys::for_prefs(use_vault, &p).unwrap_or(stored)
+            };
+            *rt.keys.write().unwrap() = keys;
+            rt.keychain_wait.store(false, Ordering::SeqCst);
+            rt.clear_chat();
+            rt.event("settings", rt.snapshot());
+        });
+    }
     let voice = Voice::default();
     let mut hotkey = String::new();
     // Option+Space is free on a stock Mac. On Windows Alt+Space is the system
