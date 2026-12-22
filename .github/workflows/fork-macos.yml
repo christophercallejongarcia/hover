@@ -1,0 +1,104 @@
+# Fork-only CI: the correctness checks of the macOS leg in build.yml, without
+# the universal app, DMG, ZIP, signing or artifact upload. build.yml stays
+# unchanged so branches from this fork still diff cleanly against upstream.
+name: Fork macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS checks
+    # Never runs upstream, even if this file reaches a branch there.
+    if: github.repository != 'promptadvisers/hover'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      # Keep in step with HOVER_RUST in build.yml.
+      HOVER_RUST: 1.100.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Select the pinned Rust toolchain
+        run: |
+          rustup toolchain install "$HOVER_RUST" --profile minimal --component rustfmt,clippy --target aarch64-apple-darwin
+          rustup default "$HOVER_RUST"
+      # One key for every branch: PR runs restore main's cache (or their own),
+      # so a fresh worktree branch starts warm instead of from scratch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-rust -> target
+          shared-key: fork-macos
+          cache-on-failure: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Build assets
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm test
+          npm run check:installer
+          npm run check:claims
+      - name: Test native backend and shared action policy
+        working-directory: src-rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --no-fail-fast
+          cargo check --locked --no-default-features --all-targets
+      - name: Score the routing development set
+        working-directory: src-rust
+        run: cargo run --locked --example routing_eval
+      - name: Inspect desktop layouts, accessible names and contrast
+        run: |
+          npx playwright install chromium webkit
+          cargo test --locked --manifest-path src-rust/Cargo.toml --test loop phone::mobile_browsers -- --ignored
+          npm run audit:ui -- artifacts/visual --contrast
+      - name: Check microphone consent without access to a device
+        run: |
+          clang -fobjc-arc -fblocks -Wall -Wextra -Werror -framework AVFoundation -framework Foundation scripts/direct-permission-test.m -o "$RUNNER_TEMP/check-direct"
+          "$RUNNER_TEMP/check-direct"
+      - name: Verify input listener recovery with simulated ports
+        run: scripts/check-input-monitor.sh
+      - name: Compile the isolated native media fixture
+        working-directory: src-rust
+        run: cargo clippy --locked --features custom-protocol --example audio_check -- -D warnings
+      - name: Verify the official MCP client over stdio and HTTP
+        run: |
+          cargo build --locked --manifest-path src-rust/Cargo.toml --bin guard_check --bin reflexdesk
+          node scripts/mcp-sdk.mjs
+          node scripts/mcp-sdk.mjs --parallel-clients
+      - name: Launch on a throwaway profile and wait for the interface to report ready
+        run: |
+          bin=src-rust/target/debug/reflexdesk
+          "$bin" doctor
+          node scripts/launch-smoke.mjs "$bin" --timeout 120
+      - name: Set up Python for the second MCP client
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check exported records with independent readers
+        run: |
+          cargo build --locked --manifest-path src-rust/Cargo.toml --example export_check
+          python scripts/import-check.py
+      - name: Verify rejection and recovery for every bridge permission combination
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.32
+          uv run --no-project --python 3.12 scripts/mcp-python.py
