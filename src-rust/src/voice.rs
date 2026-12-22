@@ -13,15 +13,14 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::mpsc, time::timeout};
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{client::IntoClientRequest, Message},
-};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub mod catalog;
+mod dial;
 mod duplex;
+mod journal;
 mod realtime;
 
 // Keep the six-tool transports honest about which tools exist. Configure a
@@ -218,6 +217,23 @@ const VOICE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const VOICE_MAX_DURATION: Duration = Duration::from_secs(1800);
 const IDLE_LIMIT: &str = "Voice session closed after 5 minutes of inactivity";
 const CALL_LIMIT: &str = "Voice session reached the 30-minute safety limit";
+const LIVE_QUOTA: &str = "Gemini Live refused the call because this API key has used its quota. Try again later, or raise the limit with a paid plan.";
+const LIVE_CLOSED: &str = "Gemini Live closed the call unexpectedly";
+
+/// What a Live close frame during or after setup means for the person.
+/// The provider's reason text is only matched, never shown.
+fn live_close(code: u16, reason: &str) -> &'static str {
+    let reason = reason.to_ascii_lowercase();
+    if ["quota", "resource_exhausted", "rate limit"]
+        .iter()
+        .any(|word| reason.contains(word))
+        || (code == 1011 && reason.contains("exceeded"))
+    {
+        LIVE_QUOTA
+    } else {
+        LIVE_CLOSED
+    }
+}
 
 // Only surface our own messages. Transport errors may contain provider details.
 fn end_message(result: &Result<()>, disconnected: &'static str) -> &'static str {
@@ -226,6 +242,8 @@ fn end_message(result: &Result<()>, disconnected: &'static str) -> &'static str 
         Err(error) => match error.downcast_ref::<&str>().copied() {
             Some(IDLE_LIMIT) => IDLE_LIMIT,
             Some(CALL_LIMIT) => CALL_LIMIT,
+            Some(LIVE_QUOTA) => LIVE_QUOTA,
+            Some(LIVE_CLOSED) => LIVE_CLOSED,
             _ => disconnected,
         },
     }
@@ -370,32 +388,33 @@ async fn connect(
     which: Speech,
     resume: Option<&str>,
     agent: bool,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-> {
+) -> Result<dial::Socket> {
     handshake(keys, setup(voice, locale, which, resume, agent)).await
 }
 
-async fn handshake(
-    keys: &Keys,
-    payload: Value,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-> {
+async fn handshake(keys: &Keys, payload: Value) -> Result<dial::Socket> {
     let mut req = LIVE.into_client_request()?;
     req.headers_mut()
         .insert("x-goog-api-key", keys.need("google")?.parse()?);
-    let (mut ws, _) = connect_async_with_config(req, None, true)
-        .await
-        .context("Gemini Live connection failed")?;
+    let (mut ws, _) = dial::open(req).await.map_err(|error| {
+        use tokio_tungstenite::tungstenite::Error;
+        match error {
+            // A spent quota can already refuse the connection itself.
+            Error::Http(ref reply) if reply.status().as_u16() == 429 => anyhow::anyhow!(LIVE_QUOTA),
+            other => anyhow::Error::new(other).context("Gemini Live connection failed"),
+        }
+    })?;
     ws.send(Message::Text(payload.to_string().into())).await?;
     while let Some(frame) = ws.next().await {
         let message = frame.context("Gemini Live rejected the configuration")?;
         if let Message::Close(close) = message {
-            bail!(
-                "Gemini Live closed during setup ({})",
-                close.map(|v| u16::from(v.code)).unwrap_or_default()
-            )
+            let (code, reason) = close
+                .map(|v| (u16::from(v.code), v.reason.to_string()))
+                .unwrap_or_default();
+            if live_close(code, &reason) == LIVE_QUOTA {
+                bail!(LIVE_QUOTA)
+            }
+            bail!("Gemini Live closed during setup ({code})")
         }
         if !message.is_text() && !message.is_binary() {
             continue;
@@ -893,10 +912,19 @@ impl Voice {
     }
     pub async fn open_for(&self, rt: Arc<Runtime>, which: Speech, id: Uuid) -> Result<Value> {
         let mut opening = self.reserve(&rt, which, id)?;
+        journal::note(&rt.dir, &opening.id, &format!("open {which:?}"));
         let info = tokio::select! {biased;
             _=opening.life.cancelled()=>bail!("Call was cancelled"),
-            result=self.start(rt,which,&opening.id,opening.life.clone())=>result?
-        };
+            result=self.start(rt.clone(),which,&opening.id,opening.life.clone())=>result
+        }
+        .inspect_err(|error| {
+            let error = rt.secrets().redactor.display(&error.to_string());
+            journal::note(
+                &rt.dir,
+                &opening.id,
+                &format!("{which:?} could not start: {error}"),
+            );
+        })?;
         self.call
             .lock()
             .unwrap()
@@ -943,6 +971,7 @@ impl Voice {
                 Ok(json!({"id":id}))
             }
             Speech::Gemini | Speech::Gemini4 => {
+                let opened = std::time::Instant::now();
                 let ws = timeout(
                     Duration::from_secs(16),
                     connect(
@@ -956,6 +985,11 @@ impl Voice {
                 )
                 .await
                 .context("Voice handshake timed out")??;
+                journal::note(
+                    &rt.dir,
+                    id,
+                    &format!("{which:?} ready in {} ms", opened.elapsed().as_millis()),
+                );
                 let (mut writer, mut reader) = ws.split();
                 let (tx, mut rx) = mpsc::channel::<Value>(64);
                 let (audio_tx, mut audio_rx) = mpsc::channel::<Value>(128);
@@ -974,6 +1008,7 @@ impl Voice {
                 tokio::spawn(async move {
                     let stream = async {
                         let mut checkpoint = Continuation::default();
+                        let mut turn = journal::Turn::new();
                         let started = tokio::time::Instant::now();
                         let mut last_activity = started;
                         let mut keepalive = tokio::time::interval(VOICE_PING_INTERVAL);
@@ -1005,7 +1040,17 @@ impl Voice {
                                 packet = reader.next() => {
                                     let packet = packet.transpose()?;
                                     if packet.as_ref().is_none_or(|message| message.is_close()) {
-                                        let Some(handle) = checkpoint.take() else { break };
+                                        let (code, reason) = match &packet {
+                                            Some(Message::Close(Some(close))) => (u16::from(close.code), close.reason.to_string()),
+                                            _ => (0, String::new()),
+                                        };
+                                        journal::note(&rt.dir, &session, &format!("server closed ({code}) · {}", turn.summary("open turn")));
+                                        let Some(handle) = checkpoint.take() else {
+                                            // Only a normal close ends a call quietly. Quota and
+                                            // server failures must reach the person.
+                                            if code == 1000 { break }
+                                            bail!(live_close(code, &reason))
+                                        };
                                         owner.set_link(&session, false)?;
                                         rt.event("voice", json!({"type":"mode","mode":"reconnecting","id":session}));
                                         // Drop buffered samples on a leg change. Keep the same
@@ -1037,23 +1082,39 @@ impl Voice {
                                     last_activity = tokio::time::Instant::now();
                                     let frame: Value = serde_json::from_slice(&msg.into_data())?;
                                     if which == Speech::Gemini { checkpoint.observe(&frame); }
-                                    if frame.get("error").is_some() { bail!("Voice stream failed") }
+                                    if frame.get("error").is_some() {
+                                        journal::note(&rt.dir, &session, "server sent an error frame");
+                                        bail!("Voice stream failed")
+                                    }
                                     if let Some(sc) = frame.get("serverContent") {
-                                        if sc["interrupted"] == true { rt.event("voice", json!({"type":"interrupt","id":session})); }
+                                        if sc["interrupted"] == true {
+                                            journal::note(&rt.dir, &session, &turn.summary("interrupted"));
+                                            rt.event("voice", json!({"type":"interrupt","id":session}));
+                                        }
                                         for (key, role) in [("inputTranscription", "user"), ("outputTranscription", "agent")] {
-                                            if let Some(text) = sc[key]["text"].as_str() { rt.event("voice", json!({"type":"text","role":role,"text":keys.redactor.display(text),"id":session})); }
+                                            if let Some(text) = sc[key]["text"].as_str() {
+                                                if role == "user" { turn.heard() }
+                                                rt.event("voice", json!({"type":"text","role":role,"text":keys.redactor.display(text),"id":session}));
+                                            }
                                         }
                                         for part in sc["modelTurn"]["parts"].as_array().into_iter().flatten() {
                                             if let Some(data) = part["inlineData"]["data"].as_str() {
+                                                turn.reply();
                                                 rt.event("voice", json!({"type":"audio","data":data,"id":session}));
                                             }
                                         }
-                                        if sc["turnComplete"] == true { rt.event("voice", json!({"type":"turn","id":session})); }
+                                        if sc["turnComplete"] == true {
+                                            journal::note(&rt.dir, &session, &turn.summary("turn complete"));
+                                            rt.event("voice", json!({"type":"turn","id":session}));
+                                        }
                                     }
                                     if let Some(ids) = frame["toolCallCancellation"]["ids"].as_array() {
+                                        journal::note(&rt.dir, &session, &format!("server cancelled {} tool calls", ids.len()));
                                         owner.cancel_tools(&session, ids);
                                     }
                                     if let Some(calls) = frame["toolCall"]["functionCalls"].as_array() {
+                                        let names: Vec<_> = calls.iter().filter_map(|c| c["name"].as_str()).collect();
+                                        journal::note(&rt.dir, &session, &format!("model waits for tools: {}", names.join(", ")));
                                         owner.schedule(rt.clone(), &session, calls)?;
                                     }
                                 }
@@ -1062,6 +1123,9 @@ impl Voice {
                                     // deliberate release counts as activity on this queue.
                                     if body["realtimeInput"]["audioStreamEnd"] == true {
                                         last_activity = tokio::time::Instant::now();
+                                        journal::note(&rt.dir, &session, &format!("mic released after {} packets", turn.sent));
+                                    } else {
+                                        turn.sent += 1;
                                     }
                                     timeout(VOICE_WRITE_TIMEOUT, writer.send(Message::Text(body.to_string().into())))
                                         .await
@@ -1077,13 +1141,26 @@ impl Voice {
                     };
                     let _ = timeout(Duration::from_millis(300), writer.close()).await;
                     if !owner.close_id(&session) {
+                        journal::note(&rt.dir, &session, "ended: closed on this device");
                         return;
                     }
+                    let message = end_message(&result, "Gemini disconnected");
+                    journal::note(
+                        &rt.dir,
+                        &session,
+                        &match &result {
+                            Ok(()) => format!("ended: {message}"),
+                            Err(error) => format!(
+                                "ended: {message} ({})",
+                                rt.secrets().redactor.display(&format!("{error:#}"))
+                            ),
+                        },
+                    );
                     rt.event("voice_state", json!({"active":false,"id":session}));
                     rt.event(
                         "voice",
                         json!({"type":"ended","id":session,"error":result.is_err(),
-                               "message":end_message(&result,"Gemini disconnected")}),
+                               "message":message}),
                     );
                 });
                 Ok(json!({"id":id}))
@@ -1095,6 +1172,27 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::{engine::Network, platform::Native, settings::Prefs};
+    #[test]
+    fn a_live_close_is_never_silent_and_names_a_spent_quota() {
+        assert_eq!(
+            live_close(
+                1011,
+                "You exceeded your current quota, please check your plan"
+            ),
+            LIVE_QUOTA
+        );
+        assert_eq!(live_close(1008, "RESOURCE_EXHAUSTED"), LIVE_QUOTA);
+        assert_eq!(live_close(1011, "Internal error"), LIVE_CLOSED);
+        assert_eq!(live_close(0, ""), LIVE_CLOSED);
+        // Only Hover's own wording reaches the interface.
+        let ended: Result<()> = Err(anyhow::anyhow!(live_close(1011, "quota")));
+        assert_eq!(end_message(&ended, "Gemini disconnected"), LIVE_QUOTA);
+        let other: Result<()> = Err(anyhow::anyhow!("provider detail"));
+        assert_eq!(
+            end_message(&other, "Gemini disconnected"),
+            "Gemini disconnected"
+        );
+    }
     #[test]
     fn both_voice_transports_tell_the_model_not_to_guess_a_cause() {
         assert!(include_str!("../../public/duplex.js").contains(NO_REASON));

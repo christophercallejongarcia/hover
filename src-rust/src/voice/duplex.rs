@@ -125,8 +125,13 @@ impl Voice {
         let url = format!("{ENDPOINT}/{}:webrtc", interaction.provider_id);
         let reply = tokio::select! {biased;
             _=life.cancelled()=>bail!("Call was cancelled"),
-            data=post(rt,&url,json!({"offer_sdp":sdp}))=>data?
-        };
+            data=post(rt,&url,json!({"offer_sdp":sdp}))=>data
+        }
+        .inspect_err(|error| {
+            let error = rt.secrets().redactor.display(&error.to_string());
+            super::journal::note(&rt.dir, id, &format!("Duplex audio offer failed: {error}"));
+        })?;
+        super::journal::note(&rt.dir, id, "Duplex audio connected");
         let answer = reply["answer_sdp"]
             .as_str()
             .filter(|s| audio_only(s))

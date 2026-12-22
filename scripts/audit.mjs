@@ -2278,6 +2278,8 @@ const run = async (engine) => {
         })
         await action('mic')
         await page.waitForFunction(() => lab.listening)
+        // While the call connects there is nothing to mute. Only End shows.
+        assert(await page.isHidden('.mute'))
         assert.deepEqual((await calls('select_model')).at(-1).data.choice, 'gemini')
         assert.equal(await page.evaluate(() => lab.state.prefs.voice), 'gemini')
         await page.evaluate(() => {
@@ -2379,6 +2381,12 @@ const run = async (engine) => {
         assert(await page.isHidden('.mini-end'))
         assert(await page.isVisible('.new-request'))
         assert.equal((await calls('voice_close')).length, 1)
+        // A stray Space in the bar never places a call. Only the mic does.
+        await page.evaluate(() => document.activeElement?.blur())
+        await page.keyboard.press('Space')
+        await page.waitForTimeout(300)
+        assert.equal((await calls('voice_open')).length, 1)
+        assert(await page.isHidden('.mini-end'))
         await speech({ type: 'text', role: 'agent', text: 'Late' })
         assert.deepEqual(await messages('assistant'), [
           'Looking now.',
