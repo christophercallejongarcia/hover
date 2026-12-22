@@ -1920,6 +1920,7 @@ impl Runtime {
                 said,
                 first_look.route,
                 self.mode.lock().unwrap().drives_desktop(),
+                crate::navigation::chrome_profile().is_some(),
                 &self.preferences(),
             ),
             _ => None,
@@ -2094,6 +2095,12 @@ impl Runtime {
             if stops.has_changed().unwrap_or(true) || self.lock.emergencies() != emergency {
                 self.lock.finish(t);
                 bail!("Stopped");
+            }
+            // Until its first action a task only reads and asks a model.
+            // Input in that time is remembered and pauses the task right
+            // before that action. A task that never acts is not paused.
+            if origin != Origin::Mcp {
+                self.lock.deciding(t);
             }
             // These routes use the browser's open commands. Mouse motion
             // cannot interfere with their input, and each launch checks focus.
@@ -2659,6 +2666,7 @@ impl Run<'_> {
         Ok(())
     }
     async fn ready(&self) -> Result<()> {
+        self.engine.lock.acting(self.ticket);
         while self.engine.lock.state() == "paused" && self.engine.lock.belongs(self.ticket) {
             let lock_wait = self.engine.lock.notified();
             let rt_wait = self.engine.changed.notified();
@@ -3138,6 +3146,9 @@ impl Run<'_> {
         } else {
             engine.brain.route(c, goal, &self.planning).await?
         };
+        // A lane that never touches the desktop ignores the user's input
+        // from here on. The desktop lane pauses at `ready` if any arrived
+        // while Hover was still reading and deciding.
         if lane != Lane::DesktopReflex {
             engine.lock.hands_off(self.ticket);
         }

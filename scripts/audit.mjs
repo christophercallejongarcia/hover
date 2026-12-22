@@ -385,6 +385,10 @@ const fixtures = (opts = 'light') => {
           fire('step', receipt)
         }
         if (lab.runKind === 'research') fire('research_start', { req_id, provider: 'firecrawl' })
+        for (const [i, message] of (lab.work || []).entries()) {
+          fire('step', { req_id, sequence: 10 + i, phase: 'working', source: 'Claude Code', message })
+        }
+        delete lab.work
         if (lab.progress) {
           fire('state', { state: 'running' })
           for (const [i, phase] of ['observed', 'research', 'review'].entries()) {
@@ -2040,6 +2044,47 @@ const run = async (engine) => {
         assert.equal(await page.inputValue('#goal'), '')
         assert.equal(await page.getAttribute('#goal', 'placeholder'), 'Follow up')
         await snap('widget-conversation')
+        // With the bar open the focus may sit on a button or on nothing. A
+        // typed request still reaches the field and is sent, and it never
+        // starts voice.
+        const lines = ['Bash: orca bot list', 'Bash: orca bot item list --everyone', 'Read: notes.md']
+        const stepRows = await page.locator('.feed-step').count()
+        for (const from of ['[data-action=mic]:visible', null]) {
+          await page.evaluate((work) => {
+            lab.output = { answer: 'Three items are open.' }
+            lab.work = work
+          }, lines.map((line) => 'Claude Code · ' + line))
+          const runs = (await calls('run')).length
+          const voice = (await calls('voice_open')).length
+          const answers = (await messages('assistant')).length
+          if (from) await page.focus(from)
+          else await page.evaluate(() => document.activeElement.blur())
+          assert.notEqual(await page.evaluate(() => document.activeElement.id), 'goal', name + ' ' + from)
+          await page.keyboard.type('Which items are open?')
+          assert.equal(await page.inputValue('#goal'), 'Which items are open?')
+          await page.keyboard.press('Enter')
+          await page.waitForFunction((n) => lab.calls.filter((c) => c.op === 'run').length > n, runs)
+          assert.equal((await calls('run')).at(-1).data.goal, 'Which items are open?')
+          assert.equal((await calls('voice_open')).length, voice)
+          await page.waitForFunction(
+            (n) => document.querySelectorAll('.feed-msg.assistant p').length > n,
+            answers,
+          )
+        }
+        // The tool calls of one task are one line that opens on demand.
+        const work = page.locator('details.feed-work')
+        assert.equal(await work.count(), 2)
+        assert.equal(await page.locator('.feed-step').count(), stepRows)
+        assert.equal(await work.first().locator('summary').innerText(), 'Claude Code\n3 steps')
+        assert.equal(await work.first().evaluate((el) => el.open), false)
+        assert(await work.first().locator('li').first().isHidden())
+        await work.first().locator('summary').click()
+        assert.deepEqual(await work.first().locator('li').allTextContents(), lines)
+        await enter('A question')
+        assert.equal(await work.first().evaluate((el) => el.open), true)
+        assert.equal(await work.last().evaluate((el) => el.open), false)
+        assert.deepEqual((await messages('assistant')).slice(-3, -1), ['Three items are open.', 'Three items are open.'])
+        await snap('widget-work')
         await page.evaluate(() => {
           lab.runKind = 'research'
           lab.output = { answer: 'Sources found.' }

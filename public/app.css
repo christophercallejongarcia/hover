@@ -2112,7 +2112,38 @@ dialog dt {
   color: color-mix(in oklab, var(--theme-foreground) 20%, var(--theme-background));
   font-size: 11.5px;
 }
-.feed-step b {
+.feed-work {
+  align-self: stretch;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--theme-orange) 10%, var(--theme-foreground));
+  border: 1px solid color-mix(in oklab, var(--theme-background) 7.8%, transparent);
+  color: color-mix(in oklab, var(--theme-foreground) 20%, var(--theme-background));
+  font-size: 11.5px;
+}
+.feed-work summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.feed-work summary span { flex: 1; min-width: 0 }
+.feed-work ol {
+  margin: 0;
+  padding: 2px 9px 7px 28px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.feed-work li {
+  padding: 1px 0;
+  font: 10.5px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.feed-step b,
+.feed-work b {
   font: 10.5px var(--mono);
   color: color-mix(in oklab, var(--theme-yellow) 80%, var(--theme-background));
   font-weight: 500;
@@ -3191,8 +3222,8 @@ button:hover > .iris { transform: scale(1.06); }
 .sheet .feed-msg.user { color: color-mix(in oklab, var(--theme-accent) 36%, var(--theme-foreground)); background: color-mix(in oklab, var(--theme-cyan) 25%, color-mix(in oklab, var(--theme-foreground) 2%, var(--theme-background))); border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 58%, var(--theme-foreground)) 5.1%, transparent); border-bottom-right-radius: 5px; }
 .sheet .feed-msg.assistant { border-bottom-left-radius: 5px; }
 .sheet .feed-msg.error { background: color-mix(in oklab, var(--theme-orange) 8%, var(--theme-background)); border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-red) 84%, var(--theme-foreground)) 15.7%, transparent); color: color-mix(in oklab, var(--theme-red) 65%, var(--theme-foreground)); }
-.sheet .feed-step, .sheet .feed-step[data-phase] { color: color-mix(in oklab, var(--theme-accent) 16%, color-mix(in oklab, var(--theme-foreground) 77%, var(--theme-background))); background: color-mix(in oklab, color-mix(in oklab, var(--theme-cyan) 22%, color-mix(in oklab, var(--theme-foreground) 82%, var(--theme-background))) 4.7%, transparent); border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 18%, color-mix(in oklab, var(--theme-foreground) 86%, var(--theme-background))) 9%, transparent); }
-.sheet .feed-step b { color: color-mix(in oklab, var(--theme-accent) 40%, color-mix(in oklab, var(--theme-foreground) 75%, var(--theme-background))); }
+.sheet .feed-step, .sheet .feed-step[data-phase], .sheet .feed-work { color: color-mix(in oklab, var(--theme-accent) 16%, color-mix(in oklab, var(--theme-foreground) 77%, var(--theme-background))); background: color-mix(in oklab, color-mix(in oklab, var(--theme-cyan) 22%, color-mix(in oklab, var(--theme-foreground) 82%, var(--theme-background))) 4.7%, transparent); border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 18%, color-mix(in oklab, var(--theme-foreground) 86%, var(--theme-background))) 9%, transparent); }
+.sheet .feed-step b, .sheet .feed-work b { color: color-mix(in oklab, var(--theme-accent) 40%, color-mix(in oklab, var(--theme-foreground) 75%, var(--theme-background))); }
 .sheet .widget-banner { margin: 4px 10px; border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 23%, color-mix(in oklab, var(--theme-foreground) 99%, var(--theme-background))) 9%, transparent); background: color-mix(in oklab, var(--theme-background) 58.8%, transparent); color: color-mix(in oklab, var(--theme-accent) 14%, color-mix(in oklab, var(--theme-foreground) 94%, var(--theme-background))); font-size: 13px; }
 .sheet .soft { background: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 57%, var(--theme-foreground)) 4.7%, transparent); border-color: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 50%, var(--theme-foreground)) 15.7%, transparent); color: color-mix(in oklab, var(--theme-accent) 46%, color-mix(in oklab, var(--theme-foreground) 98%, var(--theme-background))); }
 .sheet .soft:hover { background: color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 57%, var(--theme-foreground)) 12.2%, transparent); }

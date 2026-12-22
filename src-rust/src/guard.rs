@@ -480,6 +480,8 @@ const REVIEW: u64 = 3;
 pub struct Interlock {
     word: AtomicU64,
     no_pointer_input: AtomicU64,
+    undecided: AtomicU64,
+    touched: AtomicU64,
     last_escape: AtomicU64,
     emergencies: AtomicU64,
     changed: tokio::sync::Notify,
@@ -526,7 +528,12 @@ impl Interlock {
         }
         ticket
     }
+    /// Asked before every action. A task that was still deciding acts from
+    /// here on, so input it received in the meantime pauses it first.
     pub fn live(&self, ticket: u64) -> bool {
+        if self.undecided.load(Ordering::SeqCst) == ticket {
+            self.acting(ticket);
+        }
         self.word.load(Ordering::SeqCst) == ticket && ticket & 3 == ACTIVE
     }
     pub fn belongs(&self, t: u64) -> bool {
@@ -590,6 +597,32 @@ impl Interlock {
     /// foreground window. The exemption belongs to this ticket alone.
     pub(crate) fn hands_off(&self, ticket: u64) {
         self.no_pointer_input.store(ticket, Ordering::SeqCst);
+        let _ = self
+            .undecided
+            .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self
+            .touched
+            .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    /// A task that has just started has not yet chosen whether it will act
+    /// on the desktop. It only reads until then, so the user's mouse and
+    /// keys cannot collide with it. Input is remembered instead of pausing
+    /// the task. `acting` or `hands_off` ends this.
+    pub(crate) fn deciding(&self, ticket: u64) {
+        self.undecided.store(ticket, Ordering::SeqCst);
+    }
+    /// The task is about to act on the desktop. Input that arrived while it
+    /// was deciding pauses it now, before its first action.
+    pub(crate) fn acting(&self, ticket: u64) {
+        if self
+            .undecided
+            .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            && self.touched.swap(0, Ordering::SeqCst) == ticket
+            && self.word.load(Ordering::SeqCst) == ticket
+        {
+            self.pause();
+        }
     }
     pub fn input(&self, esc: bool, time_ms: u64) {
         if esc {
@@ -601,8 +634,18 @@ impl Interlock {
                 self.wake();
                 return;
             }
-        } else if self.word.load(Ordering::SeqCst) == self.no_pointer_input.load(Ordering::SeqCst) {
-            return;
+        } else {
+            let word = self.word.load(Ordering::SeqCst);
+            if word == self.no_pointer_input.load(Ordering::SeqCst) {
+                return;
+            }
+            if word & 3 == ACTIVE && word == self.undecided.load(Ordering::SeqCst) {
+                // Written first and checked again, so `acting` cannot miss it.
+                self.touched.store(word, Ordering::SeqCst);
+                if word == self.undecided.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
         }
         self.pause()
     }
@@ -638,6 +681,72 @@ mod tests {
         lock.input(false, 400);
         assert_eq!(lock.state(), "paused");
         assert!(!lock.live(click));
+    }
+
+    #[test]
+    fn input_while_a_task_only_reads_pauses_it_only_if_it_then_acts() {
+        // An answer: the user moves the mouse while Hover still chooses a
+        // route. Nothing on the desktop is touched, so the task runs on.
+        let lock = Interlock::default();
+        let answer = lock.begin().unwrap();
+        lock.deciding(answer);
+        lock.input(false, 10);
+        assert_eq!(lock.state(), "running");
+        lock.hands_off(answer);
+        lock.input(false, 20);
+        assert!(lock.live(answer));
+        lock.finish(answer);
+
+        // A desktop task: the same input pauses it before its first action.
+        let click = lock.begin().unwrap();
+        lock.deciding(click);
+        lock.input(false, 30);
+        assert_eq!(lock.state(), "running");
+        lock.acting(click);
+        assert_eq!(lock.state(), "paused");
+        assert!(lock.resume(click));
+        assert!(lock.live(click));
+        // From then on input pauses at once, as it always did.
+        lock.input(false, 40);
+        assert_eq!(lock.state(), "paused");
+        lock.stop();
+
+        // An action that skips `acting` is still refused: the check every
+        // action makes first ends the deciding time itself.
+        let direct = lock.begin().unwrap();
+        lock.deciding(direct);
+        lock.input(false, 50);
+        assert!(!lock.live(direct));
+        assert_eq!(lock.state(), "paused");
+        lock.stop();
+
+        // No input while deciding: acting changes nothing, and input pauses
+        // at once afterwards.
+        let quiet = lock.begin().unwrap();
+        lock.deciding(quiet);
+        lock.acting(quiet);
+        assert!(lock.live(quiet));
+        lock.input(false, 60);
+        assert_eq!(lock.state(), "paused");
+        lock.stop();
+
+        // Escape still pauses a task that only reads, and twice stops it.
+        let read = lock.begin().unwrap();
+        lock.deciding(read);
+        lock.input(true, 1000);
+        assert_eq!(lock.state(), "paused");
+        lock.input(true, 1100);
+        assert_eq!(lock.state(), "idle");
+
+        // An earlier task's input never pauses a later one.
+        let first = lock.begin().unwrap();
+        lock.deciding(first);
+        lock.input(false, 2000);
+        lock.finish(first);
+        let second = lock.begin().unwrap();
+        lock.deciding(second);
+        lock.acting(second);
+        assert!(lock.live(second));
     }
 
     #[test]

@@ -25,6 +25,7 @@ Hover controls desktop UI, captures screenshots when enabled, connects to cloud 
 
 2. **Hardware Takeover and Kill Switch**
    - Moving the pointer or typing physically during desktop control pauses execution immediately.
+   - While a new request only reads and chooses a route, Hover remembers such input and pauses right before the request's first desktop action. A request that never acts on the desktop, such as an answer or a hand-off to Claude Code, is not paused. The check each action makes before it sends input enforces this.
    - Pressing **Escape twice within 480 ms** triggers an emergency stop, cancels pending work, and closes active voice calls.
 
 3. **Capture Protection**
