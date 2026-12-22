@@ -673,6 +673,13 @@ pub fn chrome_user_data() -> Option<std::path::PathBuf> {
         home.join(".config/google-chrome")
     })
 }
+/// Where Chrome keeps a profile, for a folder name the settings accepted.
+pub fn chrome_profile_folder(folder: &str) -> Option<std::path::PathBuf> {
+    (!folder.is_empty() && crate::settings::valid_chrome_profile(folder))
+        .then(chrome_user_data)
+        .flatten()
+        .map(|dir| dir.join(folder))
+}
 /// The name Chrome shows for a profile folder, for example "Work" for
 /// `Default`. Read from Chrome's Local State. Nothing else in it is used.
 pub fn chrome_profile_name(local_state: &serde_json::Value, folder: &str) -> Option<String> {

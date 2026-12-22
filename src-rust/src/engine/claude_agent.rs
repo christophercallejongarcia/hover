@@ -390,7 +390,11 @@ pub(super) fn gate(mode: Mode, tool: &str, input: &Value, browser: &Browser) -> 
 /// connected browser has been checked.
 #[derive(Debug, Default)]
 pub(super) struct Browser {
+    /// The name Chrome shows for the chosen profile.
     pub expected: Option<String>,
+    /// The device ID Claude in Chrome keeps in that profile's folder. When
+    /// it is known, only the browser that reports this ID may act.
+    pub device: Option<String>,
     pub verified: bool,
 }
 
@@ -445,10 +449,11 @@ pub(super) fn login_page(text: &str) -> Option<String> {
 }
 
 impl Stream {
-    pub(super) fn new(expected: Option<String>) -> Self {
+    pub(super) fn new(expected: Option<String>, device: Option<String>) -> Self {
         Self {
             browser: Browser {
                 expected,
+                device,
                 verified: false,
             },
             tools: HashMap::new(),
@@ -559,8 +564,11 @@ impl Stream {
         }
         Ok(out)
     }
-    /// Claude in Chrome lists each connected browser by the name set in its
-    /// extension. Only the browser named like the chosen profile may act.
+    /// Claude in Chrome lists each connected browser with a device ID and a
+    /// name. Only the browser in the chosen profile may act. The device ID
+    /// decides when Hover could read it from the profile folder: the name is
+    /// a label anyone can give to any browser. Without the ID, the browser
+    /// must carry the profile's name. Anything unclear stops the run.
     fn verify_browser(&mut self, text: &str) -> Result<()> {
         let Some(expected) = self.browser.expected.as_deref() else {
             self.browser.verified = true;
@@ -580,15 +588,23 @@ impl Stream {
             .and_then(|b| b["name"].as_str())
             .map(str::trim)
             .unwrap_or_default();
-        ensure!(
-            name.eq_ignore_ascii_case(expected.trim()),
-            "Claude in Chrome is connected to {}, not to the Chrome profile “{expected}”. In that profile, name the browser “{expected}” in the Claude extension settings and disconnect other browsers, then try again.",
-            if name.is_empty() {
-                "no single browser".to_owned()
-            } else {
-                format!("the browser “{}”", short(name, 60))
-            }
-        );
+        let connected = if name.is_empty() {
+            "no single browser".to_owned()
+        } else {
+            format!("the browser “{}”", short(name, 60))
+        };
+        match self.browser.device.as_deref() {
+            Some(device) => ensure!(
+                chosen
+                    .and_then(|b| b["deviceId"].as_str())
+                    .is_some_and(|id| id.trim().eq_ignore_ascii_case(device)),
+                "Claude in Chrome is connected to {connected}, and that is not the one in the Chrome profile “{expected}”. Open Chrome in that profile, disconnect other browsers in the Claude extension, then try again."
+            ),
+            None => ensure!(
+                name.eq_ignore_ascii_case(expected.trim()),
+                "Claude in Chrome is connected to {connected}, not to the Chrome profile “{expected}”. Hover found no Claude extension in that profile. Install and sign in to it there, or name the browser “{expected}” when the extension asks, then try again."
+            ),
+        }
         self.browser.verified = true;
         Ok(())
     }
@@ -597,7 +613,7 @@ impl Stream {
 fn system_prompt(profile: Option<&str>) -> String {
     let browser = match profile {
         Some(name) => format!(
-            "For web pages use the claude-in-chrome tools. Before the first browser action, call list_connected_browsers once. Hover only allows the browser named “{name}”. Never select or switch browsers. "
+            "For web pages use the claude-in-chrome tools. Before the first browser action, call list_connected_browsers once. Hover only allows the browser in the Chrome profile “{name}”. Never select or switch browsers. "
         ),
         None => "For web pages use the claude-in-chrome tools. Never select or switch browsers. "
             .to_owned(),
@@ -831,8 +847,19 @@ impl Run<'_> {
         // Hover sends no input of its own here. Typing elsewhere must not
         // pause the run; Escape twice still stops it.
         self.engine.lock.hands_off(self.ticket);
-        let profile = crate::navigation::chrome_profile()
-            .map(|dir| crate::navigation::chrome_profile_display(&dir));
+        let folder = crate::navigation::chrome_profile();
+        let profile = folder
+            .as_deref()
+            .map(crate::navigation::chrome_profile_display);
+        // Read once, before Claude Code starts, which browser belongs to
+        // the chosen profile.
+        let device = match folder.and_then(|dir| crate::navigation::chrome_profile_folder(&dir)) {
+            Some(dir) => tokio::task::spawn_blocking(move || chrome_device::device_id(&dir))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
         self.log(
             "routing",
             "Handing the task to Claude Code",
@@ -867,7 +894,7 @@ impl Run<'_> {
                 .take(64 << 20),
         )
         .lines();
-        let mut stream = Stream::new(profile);
+        let mut stream = Stream::new(profile, device);
         let mut answer = None;
         'read: while let Some(line) = lines.next_line().await? {
             if line.trim().is_empty() {
@@ -1222,6 +1249,7 @@ mod tests {
     fn browser_actions_wait_for_the_chosen_profile() {
         let mut browser = Browser {
             expected: Some("Work".into()),
+            device: None,
             verified: false,
         };
         let nav = "mcp__claude-in-chrome__navigate";
@@ -1295,13 +1323,13 @@ mod tests {
 
     #[test]
     fn only_the_browser_named_like_the_profile_is_accepted() {
-        let mut s = Stream::new(Some("Work".into()));
+        let mut s = Stream::new(Some("Work".into()), None);
         let [call, result] = listing("t1", r#"[{"deviceId":"a","name":"Work","inUse":true}]"#);
         assert_eq!(s.accept(&call).unwrap().len(), 1);
         s.accept(&result).unwrap();
         assert!(s.browser.verified);
 
-        let mut s = Stream::new(Some("Work".into()));
+        let mut s = Stream::new(Some("Work".into()), None);
         let [call, result] = listing(
             "t1",
             r#"[{"deviceId":"a","name":"Browser 1","inUse":true}]"#,
@@ -1310,10 +1338,52 @@ mod tests {
         let err = s.accept(&result).unwrap_err().to_string();
         assert!(err.contains("Browser 1") && err.contains("Work"), "{err}");
 
-        let mut s = Stream::new(Some("Work".into()));
+        let mut s = Stream::new(Some("Work".into()), None);
         let [call, result] = listing("t1", r#"[{"name":"Work"},{"name":"Private"}]"#);
         s.accept(&call).unwrap();
         assert!(s.accept(&result).is_err());
+    }
+
+    #[test]
+    fn the_device_id_from_the_profile_folder_decides_which_browser_may_act() {
+        const WORK: &str = "c0dd2986-efda-4889-bf1b-f3456c241a5c";
+        const PRIVATE: &str = "7a1e0000-1111-4222-8333-444455556666";
+        let check = |list: String| {
+            let mut s = Stream::new(Some("Work".into()), Some(WORK.into()));
+            let [call, result] = listing("t1", &list);
+            s.accept(&call).unwrap();
+            s.accept(&result).map(|_| s.browser.verified)
+        };
+        // The extension's default name is fine: the ID ties it to the folder.
+        let row = |id: &str, name: &str, used: bool| json!({"deviceId":id,"name":name,"osPlatform":"macOS","isLocal":true,"inUse":used});
+        assert!(check(json!([row(WORK, "Browser 1", true)]).to_string()).unwrap());
+        assert!(check(json!([row(&WORK.to_uppercase(), "Browser 1", false)]).to_string()).unwrap());
+        assert!(check(
+            json!([
+                row(PRIVATE, "Browser 2", false),
+                row(WORK, "Browser 1", true)
+            ])
+            .to_string()
+        )
+        .unwrap());
+
+        // Another profile's browser never passes, whatever it is called.
+        for list in [
+            json!([row(PRIVATE, "Browser 1", true)]),
+            json!([row(PRIVATE, "Work", true)]),
+            json!([row(PRIVATE, "Work", true), row(WORK, "Browser 1", false)]),
+            // Two browsers and none chosen, or no ID at all: not clear enough.
+            json!([
+                row(WORK, "Browser 1", false),
+                row(PRIVATE, "Browser 2", false)
+            ]),
+            json!([{"name":"Work","inUse":true}]),
+            json!([]),
+        ] {
+            let err = check(list.to_string()).unwrap_err().to_string();
+            assert!(err.contains("Chrome profile “Work”"), "{err}");
+        }
+        assert!(check("no browsers are connected".into()).is_err());
     }
 
     #[test]
@@ -1329,7 +1399,7 @@ mod tests {
         );
         assert_eq!(login_page("https://app.example.org/workspace/chats"), None);
         assert_eq!(login_page("https://example.org/blog/authors"), None);
-        let mut s = Stream::new(None);
+        let mut s = Stream::new(None, None);
         s.accept(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"n","name":"mcp__claude-in-chrome__navigate","input":{}}]}})).unwrap();
         let err = s
             .accept(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"n","content":"Now at https://sso.example.org/start"}]}}))
@@ -1387,7 +1457,7 @@ mod tests {
             assert!(joined.contains(flag), "{flag}");
         }
         assert!(joined.contains(r#""ask":["mcp__claude-in-chrome"]"#));
-        assert!(joined.contains("named “Work”"));
+        assert!(joined.contains("in the Chrome profile “Work”"));
         assert!(!joined.contains("dangerously") && !joined.contains("bypassPermissions"));
     }
 

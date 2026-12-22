@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod agent;
 mod chrome;
+mod chrome_device;
 mod claude_agent;
 pub(crate) use claude_agent::TIMEOUT as CLAUDE_AGENT_TIMEOUT;
 mod codex_thread;
