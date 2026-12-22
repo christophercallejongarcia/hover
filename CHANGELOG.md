@@ -23,6 +23,11 @@ All notable changes to Hover are documented here.
 - Claude Code is told the Orca commands that list your items, bots and workspaces, so it no longer has to look them up first.
 - The steps of a Claude Code task are one line in the floating bar's chat, for example "Claude Code is working · 5 steps". Click it to see each step.
 
+### Chrome profile on Mac
+- With a Chrome profile folder chosen, Hover's own desktop control now refuses Chrome windows of every other profile. It says which profile is in front, for example "This Chrome window belongs to the profile “Home”. Hover works only in “Work”." Before, only Claude Code was held to the chosen profile, and Hover read and controlled whichever Chrome window was in front.
+- Hover reads the profile from the name Chrome gives the window, in every form Chrome uses, such as "Sam (Work)" for a signed-in profile. A window it cannot place is refused too.
+- Chrome in full screen keeps its tab strip, toolbar and bookmarks bar in up to three separate strips. Hover now finds the full-screen window behind all of them. With two strips it still stopped with "Incognito or private window excluded".
+
 ### Floating bar and takeover
 - Moving the mouse or typing right after you send a request no longer pauses it at once. While Hover only reads and chooses a route, it remembers that input and pauses right before its first desktop action. A request that never acts on the desktop, such as an answer or a hand-off to Claude Code, is not paused. Input during desktop control pauses at once and Escape works as before.
 - With the bar open, typed letters go to the request field even when a button holds the focus. Before, they were dropped until you clicked into the field.

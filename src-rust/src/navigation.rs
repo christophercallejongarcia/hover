@@ -657,10 +657,93 @@ pub fn set_chrome_profile(profile: &str) {
     if crate::settings::valid_chrome_profile(profile) {
         *CHROME_PROFILE.write().unwrap() = profile.to_owned();
     }
+    #[cfg(target_os = "macos")]
+    crate::guard::guard_chrome_profile();
 }
 pub fn chrome_profile() -> Option<String> {
     let profile = CHROME_PROFILE.read().unwrap().clone();
     (!profile.is_empty()).then_some(profile)
+}
+/// How Chrome writes its profiles in window titles, read from Local State.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChromeProfiles {
+    /// The chosen profile's own name. Empty when Chrome does not list it.
+    pub name: String,
+    /// Every way Chrome may write the chosen profile.
+    pub own: Vec<String>,
+    /// The same for all other profiles together.
+    pub others: Vec<String>,
+    /// How many profiles there are.
+    pub count: usize,
+}
+/// Chrome shows a signed-in profile under its own name, under the account's
+/// name, or as both: "Sam (Work)". Which one depends on the other profiles,
+/// so every form counts.
+fn chrome_profile_titles(entry: &serde_json::Value) -> Vec<String> {
+    let text = |key: &str| {
+        entry[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+    };
+    let name = text("name");
+    let mut titles: Vec<String> = name.iter().map(|name| (*name).to_owned()).collect();
+    for account in ["gaia_given_name", "gaia_name"]
+        .into_iter()
+        .filter_map(text)
+    {
+        titles.push(account.to_owned());
+        if let Some(name) = name {
+            titles.push(format!("{account} ({name})"));
+        }
+    }
+    titles
+}
+pub fn chrome_profile_names(local_state: &serde_json::Value, folder: &str) -> ChromeProfiles {
+    let mut profiles = ChromeProfiles {
+        name: chrome_profile_name(local_state, folder).unwrap_or_default(),
+        ..Default::default()
+    };
+    for (key, entry) in local_state["profile"]["info_cache"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        profiles.count += 1;
+        if key == folder {
+            profiles.own = chrome_profile_titles(entry);
+        } else {
+            profiles.others.extend(chrome_profile_titles(entry));
+        }
+    }
+    profiles
+}
+/// `chrome_profile_names` for the chosen profile. `None` when none is chosen.
+/// Local State is read again only after Chrome has written it.
+pub fn chrome_profiles() -> Option<ChromeProfiles> {
+    type Seen = Option<(std::time::SystemTime, String, ChromeProfiles)>;
+    static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
+    let folder = chrome_profile()?;
+    let Some(path) = chrome_user_data().map(|dir| dir.join("Local State")) else {
+        return Some(ChromeProfiles::default());
+    };
+    let Ok(written) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+        return Some(ChromeProfiles::default());
+    };
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, of, profiles)) = seen.as_ref() {
+        if *at == written && *of == folder {
+            return Some(profiles.clone());
+        }
+    }
+    let profiles = std::fs::read(&path)
+        .ok()
+        .filter(|bytes| bytes.len() < 16 << 20)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .map(|state| chrome_profile_names(&state, &folder))
+        .unwrap_or_default();
+    *seen = Some((written, folder, profiles.clone()));
+    Some(profiles)
 }
 /// Chrome's own user data folder on this system.
 pub fn chrome_user_data() -> Option<std::path::PathBuf> {
@@ -946,5 +1029,19 @@ mod tests {
         );
         assert_eq!(chrome_profile_name(&state, "Profile 1"), None);
         assert_eq!(chrome_profile_name(&state, "Profile 9"), None);
+        // Every form Chrome may use in a window title, per profile.
+        let state = serde_json::json!({"profile":{"info_cache":{
+            "Default":{"name":"Work","gaia_given_name":"Sam","gaia_name":"Sam Doe"},
+            "Profile 1":{"name":"Home","gaia_given_name":"Home"},
+            "Profile 2":{"name":"Kids"}}}});
+        let profiles = chrome_profile_names(&state, "Default");
+        assert_eq!((profiles.name.as_str(), profiles.count), ("Work", 3));
+        assert_eq!(
+            profiles.own,
+            ["Work", "Sam", "Sam (Work)", "Sam Doe", "Sam Doe (Work)"]
+        );
+        assert_eq!(profiles.others, ["Home", "Home", "Home (Home)", "Kids"]);
+        let unlisted = chrome_profile_names(&state, "Profile 9");
+        assert!(unlisted.name.is_empty() && unlisted.own.is_empty());
     }
 }

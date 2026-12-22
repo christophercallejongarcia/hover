@@ -232,6 +232,68 @@ pub fn browser_private_window(w: &WindowInfo) -> bool {
 fn is_private_text(s: &str) -> bool {
     VAULT_WINDOW.is_match(s) || (incognito_shield_enabled() && BROWSER_PRIVATE.is_match(s))
 }
+/// The profile Chrome names at the end of a window's accessible title while
+/// more than one profile exists: "Page – Google Chrome – Work".
+pub fn chrome_title_profile(title: &str) -> Option<&str> {
+    const APP: &str = "Google Chrome";
+    let rest = title[title.rfind(APP)? + APP.len()..]
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—'))
+        .trim_end();
+    (!rest.is_empty()).then_some(rest)
+}
+/// Why Hover may not use a Chrome window once a profile is chosen: the
+/// window names another profile, or it cannot be told which one it is in.
+/// `title` is the window's accessible title.
+pub fn other_chrome_profile(
+    title: Option<&str>,
+    profiles: &crate::navigation::ChromeProfiles,
+) -> Option<String> {
+    let chosen = &profiles.name;
+    let front = format!("Bring a window of the profile “{chosen}” to the front.");
+    let is = |names: &[String], shown: &str| names.iter().any(|name| name == shown);
+    match title.and_then(chrome_title_profile) {
+        _ if chosen.is_empty() => Some(
+            "Hover cannot find the chosen Chrome profile. Choose its folder again under Connections > Desktop access.".into(),
+        ),
+        Some(shown) if is(&profiles.own, shown) && !is(&profiles.others, shown) => None,
+        Some(shown) if is(&profiles.own, shown) => Some(format!(
+            "Chrome shows two profiles as “{shown}”, so Hover cannot tell them apart. Give the profile “{chosen}” a name of its own in Chrome."
+        )),
+        // Chrome names no profile while only one exists.
+        None if profiles.count == 1 => None,
+        Some(shown) => Some(format!(
+            "This Chrome window belongs to the profile “{shown}”. Hover works only in “{chosen}”. {front}"
+        )),
+        None => Some(format!(
+            "Hover could not tell which Chrome profile this window belongs to. It works only in “{chosen}”. {front}"
+        )),
+    }
+}
+/// Chrome windows outside the chosen profile are excluded like private
+/// ones. The native checks ask this for every Chrome window before reading.
+#[cfg(target_os = "macos")]
+pub(crate) fn guard_chrome_profile() {
+    use std::ffi::{c_char, CStr};
+    extern "C" {
+        fn rd_set_chrome_window_filter(filter: extern "C" fn(*const c_char) -> bool);
+    }
+    extern "C" fn outside(title: *const c_char) -> bool {
+        // Unwinding must not cross into the native caller. A failure excludes.
+        std::panic::catch_unwind(|| {
+            let Some(profiles) = crate::navigation::chrome_profiles() else {
+                return false;
+            };
+            let title = (!title.is_null()).then(|| {
+                unsafe { CStr::from_ptr(title) }
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            other_chrome_profile(title.as_deref(), &profiles).is_some()
+        })
+        .unwrap_or(true)
+    }
+    unsafe { rd_set_chrome_window_filter(outside) };
+}
 pub fn private_window(w: &WindowInfo) -> bool {
     vault_window(w) || (incognito_shield_enabled() && browser_private_window(w))
 }
@@ -747,6 +809,79 @@ mod tests {
         lock.deciding(second);
         lock.acting(second);
         assert!(lock.live(second));
+    }
+
+    #[test]
+    fn a_chrome_window_outside_the_chosen_profile_is_refused() {
+        use crate::navigation::{chrome_profile_names, ChromeProfiles};
+        let state = serde_json::json!({"profile":{"info_cache":{
+            "Default":{"name":"Work","gaia_given_name":"Sam"},
+            "Profile 1":{"name":"Home","gaia_given_name":"Home"}}}});
+        let two = chrome_profile_names(&state, "Default");
+        // The chosen profile: under its name or with the account's name, as
+        // Chrome writes a signed-in profile, with either dash.
+        for title in [
+            "Example Domain – Google Chrome – Sam (Work)",
+            "Example Domain - Google Chrome - Work",
+            "Google Chrome – Sam (Work)",
+        ] {
+            assert_eq!(other_chrome_profile(Some(title), &two), None, "{title}");
+        }
+        // Another profile is named in the message.
+        let why = other_chrome_profile(Some("Inbox – Google Chrome – Home"), &two).unwrap();
+        assert!(
+            why.contains("“Home”") && why.contains("only in “Work”"),
+            "{why}"
+        );
+        // A page cannot name the profile itself: Chrome's own words come last.
+        assert!(
+            other_chrome_profile(Some("Google Chrome – Work – Google Chrome – Home"), &two)
+                .is_some()
+        );
+        assert_eq!(
+            chrome_title_profile("About Google Chrome – Work - Google Chrome"),
+            None
+        );
+        // Not provably the chosen profile: refused, not guessed.
+        for title in [Some("Example Domain – Google Chrome"), Some(""), None] {
+            let why = other_chrome_profile(title, &two).unwrap();
+            assert!(why.contains("could not tell"), "{why}");
+        }
+        // Chrome names no profile while only one exists.
+        let one = chrome_profile_names(
+            &serde_json::json!({"profile":{"info_cache":{"Default":{"name":"Work"}}}}),
+            "Default",
+        );
+        assert_eq!(
+            other_chrome_profile(Some("Example Domain – Google Chrome"), &one),
+            None
+        );
+        assert_eq!(other_chrome_profile(None, &one), None);
+        assert!(other_chrome_profile(Some("Page – Google Chrome – Guest"), &one).is_some());
+        // Two profiles Chrome writes the same way cannot be told apart.
+        let twins = chrome_profile_names(
+            &serde_json::json!({"profile":{"info_cache":{
+                "Default":{"name":"Work","gaia_given_name":"Sam"},
+                "Profile 1":{"name":"Sam"}}}}),
+            "Default",
+        );
+        let why = other_chrome_profile(Some("Page – Google Chrome – Sam"), &twins).unwrap();
+        assert!(why.contains("cannot tell them apart"), "{why}");
+        assert_eq!(
+            other_chrome_profile(Some("Page – Google Chrome – Sam (Work)"), &twins),
+            None
+        );
+        // A folder Chrome does not list, or a Local State that cannot be read.
+        for unknown in [
+            chrome_profile_names(&state, "Profile 9"),
+            ChromeProfiles::default(),
+        ] {
+            let why = other_chrome_profile(Some("Page – Google Chrome – Work"), &unknown).unwrap();
+            assert!(
+                why.contains("cannot find the chosen Chrome profile"),
+                "{why}"
+            );
+        }
     }
 
     #[test]
