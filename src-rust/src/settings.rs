@@ -980,6 +980,23 @@ pub fn save_prefs(dir: &Path, p: &Prefs, keys: &Keys) -> Result<()> {
     crate::navigation::set_chrome_profile(&p.chrome_profile);
     Ok(())
 }
+/// Shown while a credential store read waits for the user, for example a
+/// macOS keychain dialog that sits behind other windows.
+pub const KEYCHAIN_WAIT: &str =
+    "Waiting for keychain access. Choose Always Allow in the keychain dialog for Hover.";
+/// Run a load that may wait on a system dialog on its own thread. A result
+/// within `wait` comes back directly. Otherwise the caller gets the channel
+/// that delivers it later and can start without blocking.
+pub fn load_within<T: Send + 'static>(
+    wait: Duration,
+    load: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, std::sync::mpsc::Receiver<T>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(load());
+    });
+    rx.recv_timeout(wait).map_err(|_| rx)
+}
 pub fn load_prefs_and_keys(dir: &Path, use_vault: bool) -> (Prefs, Keys) {
     if let Some(p) = saved_prefs(dir) {
         crate::guard::set_incognito_shield(p.incognito_shield);
@@ -1044,6 +1061,16 @@ pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_slow_credential_read_does_not_block_startup() {
+        assert_eq!(load_within(Duration::from_secs(5), || 7).ok(), Some(7));
+        let late = load_within(Duration::from_millis(10), || {
+            std::thread::sleep(Duration::from_millis(200));
+            8
+        })
+        .expect_err("a read waiting on a dialog returns the pending channel");
+        assert_eq!(late.recv().ok(), Some(8));
+    }
     #[test]
     fn normalized_bases_reject_credentials_and_non_loopback_local_hosts() {
         for (value, wire, expected) in [

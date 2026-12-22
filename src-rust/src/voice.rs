@@ -851,6 +851,10 @@ impl Voice {
         Ok(())
     }
     fn reserve(&self, rt: &Runtime, which: Speech, id: Uuid) -> Result<Opening<'_>> {
+        ensure!(
+            !rt.keychain_wait.load(std::sync::atomic::Ordering::SeqCst),
+            crate::settings::KEYCHAIN_WAIT
+        );
         let mut state = self.call.lock().unwrap();
         ensure!(state.is_none(), "A call is already active");
         let connection = rt.session()?;
