@@ -6,6 +6,7 @@ All notable changes to Hover are documented here.
 
 ### Floating bar on Mac
 - The bar now behaves like a normal window. It moves behind the app you click next, and comes forward again when you click it, click Hover in the Dock, switch to Hover with Cmd-Tab or press Hover's shortcut. A Dock or status item click on a covered bar brings it forward instead of closing it.
+- A click in the window you were already working in, such as an editor that stayed active while you typed in the bar, now also moves the bar behind that window. Before, the bar stayed on top because that app never changed.
 - While Hover controls your desktop, the bar stays above other windows so Stop is always in reach.
 - Turn on **Always on top** under Settings, Appearance to keep the bar above other windows at all times.
 - Dragging the bar onto another display, Space or full-screen app still keeps it in front of the window you drop it on.
