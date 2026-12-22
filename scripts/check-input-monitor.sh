@@ -12,3 +12,6 @@ done
 /usr/bin/clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-deprecated-declarations \
   -mmacosx-version-min=14 "${frameworks[@]}" scripts/input-monitor-test.m -o "$stage/test"
 "$stage/test"
+/usr/bin/clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-deprecated-declarations \
+  -mmacosx-version-min=14 "${frameworks[@]}" scripts/window-order-test.m -o "$stage/test"
+"$stage/test"

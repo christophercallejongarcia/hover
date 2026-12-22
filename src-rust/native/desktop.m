@@ -54,6 +54,34 @@ static void raiseWidget(void) {
     if (widget.visible) [widget orderFrontRegardless];
 }
 void rd_raise_widget(void) { onMain(^{ raiseWidget(); }); }
+// The bar does not activate Hover, so the app the user works in stays
+// active. A click in that app's key window does not reorder it, and a bar
+// raised above it would stay there. For a click outside Hover, return the
+// window that received it when the bar lies above that window.
+static NSNumber *windowAboveBar(NSArray *frontToBack, NSInteger bar, CGPoint click, pid_t own) {
+    bool barAbove = false;
+    for (NSDictionary *d in frontToBack) {
+        if ([d[(id)kCGWindowNumber] integerValue] == bar) {
+            barAbove = true;
+            continue;
+        }
+        if ([d[(id)kCGWindowOwnerPID] intValue] == own || [d[(id)kCGWindowLayer] intValue] != 0 ||
+            [d[(id)kCGWindowAlpha] doubleValue] < 0.05 || !CGRectContainsPoint(windowRect(d), click))
+            continue;
+        return barAbove ? d[(id)kCGWindowNumber] : nil;
+    }
+    return nil;
+}
+static void lowerWidgetBelowClick(void) {
+    NSWindow *widget = hoverWidget;
+    if (!widget.visible || widget.level > NSNormalWindowLevel || widget.windowNumber <= 0) return;
+    NSPoint p = NSEvent.mouseLocation;
+    CGPoint click = CGPointMake(p.x, NSScreen.screens.firstObject.frame.size.height - p.y);
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSNumber *target = windowAboveBar(windows, widget.windowNumber, click, getpid());
+    if (target) [widget orderWindow:NSWindowBelow relativeTo:target.integerValue];
+}
 // The user could not see the bar before this gesture. App activation raises
 // it just before a Dock click arrives, so remember a bar it uncovered.
 bool rd_widget_buried(void) {
@@ -83,6 +111,11 @@ void rd_track_widget(void *handle) {
                                                   handler:^NSEvent *(NSEvent *event) {
                 if (event.window && event.window == hoverWidget) raiseWidget();
                 return event;
+            }];
+            [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                                   handler:^(NSEvent *event) {
+                (void)event;
+                lowerWidgetBelowClick();
             }];
             [center addObserverForName:NSWindowDidChangeScreenNotification object:window
                                  queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
