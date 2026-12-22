@@ -325,6 +325,9 @@ pub struct Prefs {
     pub timezone: String,
     pub budget: f64,
     pub theme: crate::theme::Theme,
+    /// Keep the floating bar above other apps' windows. Off by default: the
+    /// bar behaves like a normal window and falls behind the app clicked next.
+    pub always_on_top: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -373,6 +376,7 @@ impl Default for Prefs {
             timezone: "local".into(),
             budget: 1.0,
             theme: crate::theme::Theme::System,
+            always_on_top: false,
         }
     }
 }
@@ -1263,6 +1267,8 @@ mod tests {
         assert_eq!(p.local_protocol, Protocol::Chat);
         assert!(p.claude_agent.is_none() && p.claude_agent_enabled());
         assert!(p.chrome_profile.is_empty());
+        // Saved profiles get a bar that behaves like a normal window.
+        assert!(!p.always_on_top);
     }
     #[test]
     fn claude_agent_follows_the_execution_model_until_chosen() {

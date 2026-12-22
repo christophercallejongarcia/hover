@@ -22,12 +22,83 @@ static void onMain(void (^action)(void)){
 static __weak NSWindow *hoverWidget;
 static _Atomic NSInteger overlayWindowNumber = 0;
 static _Atomic pid_t lastExternalApp = 0;
+static CGRect windowRect(NSDictionary *d);
+// Another app's window at or above the bar's level overlaps it.
+static bool covered(NSWindow *window) {
+    if (!window.visible || window.windowNumber <= 0) return false;
+    NSRect frame = window.frame;
+    CGFloat primary = NSScreen.screens.firstObject.frame.size.height;
+    CGRect mine = CGRectMake(frame.origin.x, primary - NSMaxY(frame), frame.size.width, frame.size.height);
+    NSArray *above = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenAboveWindow | kCGWindowListExcludeDesktopElements,
+        (CGWindowID)window.windowNumber));
+    for (NSDictionary *d in above) {
+        int layer = [d[(id)kCGWindowLayer] intValue];
+        if ([d[(id)kCGWindowOwnerPID] intValue] == getpid() || layer < 0 || layer > window.level ||
+            [d[(id)kCGWindowAlpha] doubleValue] < 0.05)
+            continue;
+        CGRect overlap = CGRectIntersection(mine, windowRect(d));
+        if (!CGRectIsNull(overlap) && overlap.size.width > 8 && overlap.size.height > 8) return true;
+    }
+    return false;
+}
+// The bar is a nonactivating panel on the normal window level, so it falls
+// behind the app the user clicks next, like any window. AppKit brings only
+// the key and main windows forward when an app activates, and never orders a
+// nonactivating panel above the active app. Raise it for the gestures that
+// bring a window forward: a click on it, Dock, Cmd-Tab and a drag onto
+// another display, Space or full-screen app.
+static _Atomic double buriedUntil = 0;
+static void raiseWidget(void) {
+    NSWindow *widget = hoverWidget;
+    if (widget.visible) [widget orderFrontRegardless];
+}
+void rd_raise_widget(void) { onMain(^{ raiseWidget(); }); }
+// The user could not see the bar before this gesture. App activation raises
+// it just before a Dock click arrives, so remember a bar it uncovered.
+bool rd_widget_buried(void) {
+    __block bool buried = false;
+    onMain(^{
+        NSWindow *widget = hoverWidget;
+        buried = widget && (covered(widget) || NSDate.timeIntervalSinceReferenceDate < atomic_load(&buriedUntil));
+    });
+    return buried;
+}
 void rd_track_widget(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
     onMain(^{
         hoverWidget = window;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            [center addObserverForName:NSApplicationDidBecomeActiveNotification object:nil
+                                 queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                NSWindow *widget = hoverWidget;
+                if (!widget.visible) return;
+                if (covered(widget)) atomic_store(&buriedUntil, NSDate.timeIntervalSinceReferenceDate + 1);
+                [widget orderFrontRegardless];
+            }];
+            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                                  handler:^NSEvent *(NSEvent *event) {
+                if (event.window && event.window == hoverWidget) raiseWidget();
+                return event;
+            }];
+            [center addObserverForName:NSWindowDidChangeScreenNotification object:window
+                                 queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                raiseWidget();
+            }];
+            // A drag can carry the bar across Spaces without a screen change.
+            void (^dragged)(NSNotification *) = ^(NSNotification *note) {
+                (void)note;
+                if (NSEvent.pressedMouseButtons & 1) raiseWidget();
+            };
+            [center addObserverForName:NSWindowDidMoveNotification object:window
+                                 queue:NSOperationQueue.mainQueue usingBlock:dragged];
+            [NSWorkspace.sharedWorkspace.notificationCenter
+                addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil
+                             queue:NSOperationQueue.mainQueue usingBlock:dragged];
             NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
             pid_t active = workspace.frontmostApplication.processIdentifier;
             if (active > 0 && active != getpid()) atomic_store(&lastExternalApp, active);

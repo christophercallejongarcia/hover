@@ -4,6 +4,12 @@ All notable changes to Hover are documented here.
 
 ## [Unreleased]
 
+### Floating bar on Mac
+- The bar now behaves like a normal window. It moves behind the app you click next, and comes forward again when you click it, click Hover in the Dock, switch to Hover with Cmd-Tab or press Hover's shortcut. A Dock or status item click on a covered bar brings it forward instead of closing it.
+- While Hover controls your desktop, the bar stays above other windows so Stop is always in reach.
+- Turn on **Always on top** under Settings, Appearance to keep the bar above other windows at all times.
+- Dragging the bar onto another display, Space or full-screen app still keeps it in front of the window you drop it on.
+
 ### Claude Code agent
 - Hand a task to Claude Code with its tools on, typed ("Ask Claude Code to ...") or through a new Gemini voice tool. Claude Code uses your own MCP servers, permission rules and command line tools, and reports a short summary back.
 - Hover answers each permission request: cards in Safety mode, and in YOLO mode still a card for destructive commands and for sending, posting or deleting. Escape twice stops Claude Code and everything it started.

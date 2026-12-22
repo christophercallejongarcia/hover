@@ -82,6 +82,7 @@ impl Connections {
         *rt.keys.write().unwrap() = next;
         if p != (Prefs {
             theme: p.theme,
+            always_on_top: p.always_on_top,
             fish_voice: p.fish_voice.clone(),
             gemini_voice: p.gemini_voice.clone(),
             duplex_voice: p.duplex_voice.clone(),

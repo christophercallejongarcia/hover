@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -161,7 +161,17 @@ fn toggle_tile(app: &AppHandle) {
             let s = size.to_logical::<f64>(k);
             s.width <= 48. || s.height == PILL_HEIGHT
         });
-    if w.is_visible().unwrap_or(false) && !collapsed {
+    // A bar behind another window comes forward instead of closing.
+    #[cfg(target_os = "macos")]
+    let buried = {
+        extern "C" {
+            fn rd_widget_buried() -> bool;
+        }
+        unsafe { rd_widget_buried() }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let buried = false;
+    if w.is_visible().unwrap_or(false) && !collapsed && !buried {
         let _ = w.hide();
         dock_control(false);
     } else {
@@ -196,11 +206,34 @@ fn show(app: &AppHandle, name: &str, focus: bool) {
         return;
     }
     if let Some(w) = app.get_webview_window(name) {
+        let hidden = !w.is_visible().unwrap_or(false);
         let _ = w.unminimize();
         let _ = w.show();
         if focus {
             let _ = w.set_focus();
         }
+        // A nonactivating panel opens behind the active app unless raised.
+        #[cfg(target_os = "macos")]
+        if name == "widget" && (hidden || focus) {
+            extern "C" {
+                fn rd_raise_widget();
+            }
+            unsafe { rd_raise_widget() };
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = hidden;
+    }
+}
+/// The bar floats above other apps only when the user asked for it or while
+/// Hover drives the desktop, so the stop control stays in reach. Otherwise it
+/// is a normal window that falls behind the app the user clicks next.
+static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
+fn widget_level(app: &AppHandle) {
+    let running = app
+        .try_state::<Desktop>()
+        .is_some_and(|s| s.rt.lock.state() != "idle");
+    if let Some(w) = app.get_webview_window("widget") {
+        let _ = w.set_always_on_top(ALWAYS_ON_TOP.load(Ordering::Relaxed) || running);
     }
 }
 fn hide(app: &AppHandle, name: &str) {
@@ -620,6 +653,8 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
 
         "settings" => {
             window_theme(app, &payload["appearance"]);
+            ALWAYS_ON_TOP.store(payload["prefs"]["always_on_top"] == true, Ordering::Relaxed);
+            widget_level(app);
             for name in ["overlay", "confirm"] {
                 send(app, name, "theme", &payload["appearance"]);
             }
@@ -1781,7 +1816,8 @@ fn windows(app: &AppHandle) -> Result<()> {
         .shadow(false)
         .resizable(id == "widget" && wayland())
         .skip_taskbar(true)
-        .always_on_top(true)
+        // The bar starts as a normal window. See widget_level.
+        .always_on_top(id != "widget")
         .visible_on_all_workspaces(true)
         .focusable(id != "overlay")
         .focused(false)
@@ -2034,6 +2070,9 @@ fn startup(app: &AppHandle) -> Result<()> {
             let state = rt.lock.state();
             if state != previous {
                 display_event(&handle, "state", json!({"state":state}));
+                if (state == "idle") != (previous == "idle") {
+                    widget_level(&handle);
+                }
                 previous = state;
             }
             if last_reconcile.elapsed() >= Duration::from_millis(1600) {
