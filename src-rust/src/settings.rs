@@ -292,6 +292,9 @@ pub struct Prefs {
     pub codex_model: String,
     pub codex_preset: CodexPreset,
     pub claude_model: String,
+    /// Hand tasks that need the user's own tools to Claude Code. `None`
+    /// follows the execution model: on for Claude CLI, off otherwise.
+    pub claude_agent: Option<bool>,
     /// Chrome profile folder for pages Hover opens in Chrome and for the
     /// browser Claude Code may use, for example `Default`. Empty leaves the
     /// browser's last used profile alone.
@@ -342,6 +345,7 @@ impl Default for Prefs {
             codex_model: String::new(),
             codex_preset: CodexPreset::Standard,
             claude_model: String::new(),
+            claude_agent: None,
             chrome_profile: String::new(),
             openai_model: "gpt-4.1-mini".into(),
             anthropic_model: "claude-sonnet-4-6".into(),
@@ -415,6 +419,10 @@ impl Prefs {
         };
         *field = choice;
         Ok(())
+    }
+    /// Whether Hover may hand a task to the local Claude Code agent.
+    pub fn claude_agent_enabled(&self) -> bool {
+        !self.local_only && self.claude_agent.unwrap_or(self.vessel == Vessel::Claude)
     }
     pub fn require_network(&self) -> Result<()> {
         ensure!(
@@ -1226,7 +1234,22 @@ mod tests {
         assert_eq!(p.voice, Speech::Gemini);
         assert!(!p.start_muted);
         assert_eq!(p.local_protocol, Protocol::Chat);
+        assert!(p.claude_agent.is_none() && p.claude_agent_enabled());
         assert!(p.chrome_profile.is_empty());
+    }
+    #[test]
+    fn claude_agent_follows_the_execution_model_until_chosen() {
+        let mut p = Prefs::default();
+        assert!(!p.claude_agent_enabled());
+        p.vessel = Vessel::Claude;
+        assert!(p.claude_agent_enabled());
+        p.claude_agent = Some(false);
+        assert!(!p.claude_agent_enabled());
+        p.vessel = Vessel::Gemini;
+        p.claude_agent = Some(true);
+        assert!(p.claude_agent_enabled());
+        p.local_only = true;
+        assert!(!p.claude_agent_enabled());
     }
     #[test]
     fn chrome_profile_is_one_plain_folder_name() {

@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 mod agent;
 mod chrome;
+mod claude_agent;
+pub(crate) use claude_agent::TIMEOUT as CLAUDE_AGENT_TIMEOUT;
 mod codex_thread;
 mod discovery;
 pub(crate) use discovery::deep_research_topic;
@@ -289,6 +291,7 @@ enum DirectTool<'a> {
     Research {
         mode: &'a str,
     },
+    ClaudeAgent,
     #[allow(dead_code)]
     DisplayChoice {
         nonce: Uuid,
@@ -1814,6 +1817,21 @@ impl Runtime {
         )
         .await
     }
+    pub(crate) async fn voice_claude_agent(
+        &self,
+        task: &str,
+        chat: Option<&Mutex<Chat>>,
+    ) -> Result<Value> {
+        self.run_inner(
+            Uuid::new_v4().to_string(),
+            task.to_owned(),
+            Origin::Voice,
+            Some(DirectTool::ClaudeAgent),
+            false,
+            chat,
+        )
+        .await
+    }
     pub(crate) async fn voice_research(
         &self,
         query: &str,
@@ -1886,11 +1904,23 @@ impl Runtime {
         );
         // No local rule chose anything at all.
         let unmatched = first_look.route == "lane.model";
-        let chrome_tab = direct.is_none().then(|| chrome::named_tab(said)).flatten();
+        // A task for Claude Code: handed over by voice, asked for by name, or
+        // naming one of the user's own tools that no local rule handles.
+        let agent_task = match direct {
+            _ if origin == Origin::Mcp => None,
+            Some(DirectTool::ClaudeAgent) => Some(said),
+            None => claude_agent::route(said, unmatched, &self.preferences()),
+            _ => None,
+        };
+        let chrome_tab = (direct.is_none() && agent_task.is_none())
+            .then(|| chrome::named_tab(said))
+            .flatten();
         // Explicit desktop requests already have a route. A second intent
         // guess can suppress the initial view or rewrite the task.
         let lane_bound =
             first_look.route.starts_with("lane.") && !first_look.route.starts_with("lane.desktop.");
+        // A hand-off to Claude Code needs no second intent guess.
+        let lane_bound = lane_bound && agent_task.is_none();
         let understood = if direct.is_none() && origin != Origin::Mcp && lane_bound {
             let (keys, prefs) = (self.secrets(), self.preferences());
             let session = Session {
@@ -1966,6 +1996,7 @@ impl Runtime {
             )
         } else if chat.is_some()
             && direct.is_none()
+            && agent_task.is_none()
             && !workflow_control
             && chrome_tab.is_none()
             && !post_tabs::unresolved_tab_follow_up(goal)
@@ -1976,17 +2007,18 @@ impl Runtime {
         } else {
             None
         };
-        let thread_prompt = if direct.is_none() {
+        let thread_prompt = if direct.is_none() && agent_task.is_none() {
             codex_thread::prompt(goal)
         } else {
             None
         };
+        let handoff = thread_prompt.is_some() || agent_task.is_some();
         // A prompt the user hands to Grok by name is sent as written. The
         // post-ranking research job runs only when ranking is what was asked.
-        let delegated = (thread_prompt.is_none() && direct.is_none() && origin != Origin::Mcp)
+        let delegated = (!handoff && direct.is_none() && origin != Origin::Mcp)
             .then(|| discovery::grok_prompt(goal, origin == Origin::Voice))
             .flatten();
-        let x_search = thread_prompt.is_none()
+        let x_search = !handoff
             && direct.is_none()
             && origin != Origin::Mcp
             && discovery::x_task(goal)
@@ -2008,8 +2040,7 @@ impl Runtime {
         } else {
             None
         };
-        let ordinary_post_request =
-            direct.is_none() && thread_prompt.is_none() && origin != Origin::Mcp;
+        let ordinary_post_request = direct.is_none() && !handoff && origin != Origin::Mcp;
         let initial_post_request = ordinary_post_request
             .then(|| post_tabs::requested(goal))
             .flatten();
@@ -2023,12 +2054,12 @@ impl Runtime {
             picked
         };
         let post_tabs = initial_post_request.or(resumed_post_request);
-        let close_tabs = (chat.is_some() && direct.is_none() && thread_prompt.is_none())
+        let close_tabs = (chat.is_some() && direct.is_none() && !handoff)
             .then(|| post_tabs::close_request(goal))
             .flatten();
         let unresolved_close = chat.is_some()
             && direct.is_none()
-            && thread_prompt.is_none()
+            && !handoff
             && close_tabs.is_none()
             && post_tabs::unresolved_tab_follow_up(goal);
         let (ticket, mode, p) = {
@@ -2126,7 +2157,7 @@ impl Runtime {
             && !unresolved_close
             && !x_search
             && grok_prompt.is_none()
-            && thread_prompt.is_none()
+            && !handoff
         {
             navigation = crate::navigation::parse(goal);
             if navigation.is_none()
@@ -2220,6 +2251,9 @@ impl Runtime {
                 }else if let Some(question)=thread_prompt {
                     tokio::time::timeout(Duration::from_secs(135), job.codex_thread(&ctx,question))
                         .await.context("Codex timed out. Check the thread before retrying.")?
+                }else if let Some(task)=agent_task {
+                    tokio::time::timeout(claude_agent::TIMEOUT, job.claude_agent(&ctx,task))
+                        .await.context("Claude Code took too long and was stopped.")?
                 }else if let Some(DirectTool::Research{mode})=direct{
                     self.lock.hands_off(ticket);
                     job.web_search(&ctx,goal,mode).await

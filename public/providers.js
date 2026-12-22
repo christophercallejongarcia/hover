@@ -101,6 +101,10 @@ export const providerForm = () => `<div class="group planner-settings">
   <div id="token-source" hidden>${sw('claude_use_token', 'Use Claude OAuth token', 'Use the token in your home configuration instead of the selected CLI profile.')}</div>
   <p id="subscriptions-off" class="hint" hidden>Cloud accounts are paused. Turn off Device only and save to reconnect.</p>
 </div>
+<div class="group">
+  <h2>Claude Code agent</h2>
+  ${sw('claude_agent', 'Hand tasks to Claude Code', 'Pass work in your own tools, accounts and signed-in websites to Claude Code with your settings and MCP servers. Safety asks before each tool it would ask about. YOLO still asks before deleting, publishing or messaging people.')}
+</div>
 <div class="group privacy-control">
   <h2>Connection policy</h2>
   ${sw('local_only', 'Device only', 'Use a local model, text input and local memory. Blocks cloud requests from the app. Check that your model server also runs locally.')}

@@ -2,6 +2,13 @@
 
 All notable changes to Hover are documented here.
 
+## [Unreleased]
+
+### Claude Code agent
+- Hand a task to Claude Code with its tools on, typed ("Ask Claude Code to ...") or through a new Gemini voice tool. Claude Code uses your own MCP servers, permission rules and command line tools, and reports a short summary back.
+- Hover answers each permission request: cards in Safety mode, and in YOLO mode still a card for destructive commands and for sending, posting or deleting. Escape twice stops Claude Code and everything it started.
+- Choose a Chrome profile folder for pages Hover opens in Chrome. Claude Code may only use the browser named like that profile and stops at sign-in pages.
+
 ## [0.9.1] - 2026-12-22
 
 ### Typing on Mac

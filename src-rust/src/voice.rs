@@ -55,6 +55,16 @@ pub(crate) fn instructions(native: bool) -> String {
     ), studio, switch_voice)
 }
 
+const AGENT_HINT: &str = " Use delegate_to_claude_code for work in the user's own tools, accounts and files (Orca, Slack, Linear, GitHub, email, terminal) and for multi-step work inside a website the user is signed in to. Say briefly that Claude Code is working on it, then report its summary.";
+/// The voice instructions, plus the Claude Code hand-off when it is offered.
+pub(crate) fn instructions_for(native: bool, agent: bool) -> String {
+    let mut text = instructions(native);
+    if agent {
+        text.push_str(AGENT_HINT);
+    }
+    text
+}
+
 // Send only fixed access instructions to the speech provider. Other errors
 // can contain window names, URLs or provider details.
 fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
@@ -251,6 +261,15 @@ impl Drop for Opening<'_> {
     }
 }
 const STOP: &str = "pause_or_stop_agent";
+/// Fish allows a client tool 90 seconds. A Claude Code hand-off is offered
+/// only to Gemini sessions, which wait for the result.
+fn tool_deadline(name: &str) -> Duration {
+    if name == crate::tools::AGENT_TOOL.0 {
+        crate::engine::CLAUDE_AGENT_TIMEOUT + Duration::from_secs(15)
+    } else {
+        Duration::from_secs(85)
+    }
+}
 struct Permit {
     call_id: String,
     native: bool,
@@ -264,10 +283,8 @@ pub struct Voice {
     call: Arc<Mutex<Option<Call>>>,
     library: Arc<Mutex<catalog::Library>>,
 }
-fn native_declarations() -> Vec<Value> {
-    let mut declarations: Vec<_> = (0..TOOLS.len())
-        .map(crate::tools::gemini_function)
-        .collect();
+fn native_declarations(agent: bool) -> Vec<Value> {
+    let mut declarations = crate::tools::gemini_functions(agent);
     declarations.push(json!({"name":"generate_image","description":"Generate a new image with Nano Banana 3 and load it directly into Studio Canvas. Use 16:9 landscape unless the caller requests another format.","parameters":{"type":"OBJECT","properties":{
         "prompt":{"type":"STRING"},
         "ratio":{"type":"STRING","enum":["16:9","1:1","9:16","4:5"]},
@@ -281,13 +298,13 @@ fn native_declarations() -> Vec<Value> {
     },"required":["action"]}}));
     declarations
 }
-fn setup(name: &str, locale: &str, which: Speech, resume: Option<&str>) -> Value {
+fn setup(name: &str, locale: &str, which: Speech, resume: Option<&str>, agent: bool) -> Value {
     let model = if which == Speech::Gemini4 {
         "models/gemini-4-live"
     } else {
         "models/gemini-live-1"
     };
-    let mut declarations = native_declarations();
+    let mut declarations = native_declarations(agent);
     // Bidi defaults to asynchronous tools. An explicit blocking declaration
     // lets Live cancel an interrupted call and wait for a verified local result
     // before speaking. The separate Duplex transport is asynchronous only.
@@ -299,7 +316,7 @@ fn setup(name: &str, locale: &str, which: Speech, resume: Option<&str>) -> Value
             "speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":name}}}},
         "realtimeInputConfig":{"automaticActivityDetection":{"disabled":false,"startOfSpeechSensitivity":"START_SENSITIVITY_HIGH","endOfSpeechSensitivity":"END_SENSITIVITY_LOW","prefixPaddingMs":140,"silenceDurationMs":380}},
         "inputAudioTranscription":{},"outputAudioTranscription":{},
-        "systemInstruction":{"parts":[{"text":instructions(true)}]},
+        "systemInstruction":{"parts":[{"text":instructions_for(true, agent)}]},
         "tools":[{"functionDeclarations":declarations}]
     }});
     if !locale.is_empty() {
@@ -347,10 +364,11 @@ async fn connect(
     locale: &str,
     which: Speech,
     resume: Option<&str>,
+    agent: bool,
 ) -> Result<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
 > {
-    handshake(keys, setup(voice, locale, which, resume)).await
+    handshake(keys, setup(voice, locale, which, resume, agent)).await
 }
 
 async fn handshake(
@@ -713,7 +731,7 @@ impl Voice {
                 rt.event("voice",json!({"id":id,"type":"tool_cancelled","callId":permit.call_id,"name":name}));
                 bail!("Voice tool cancelled")
             },
-            response=timeout(Duration::from_secs(85),rt.interruptible(task))=>response.context("Voice tool timed out").and_then(|v|v)
+            response=timeout(tool_deadline(name),rt.interruptible(task))=>response.context("Voice tool timed out").and_then(|v|v)
         };
         rt.event(
             "voice",
@@ -924,6 +942,7 @@ impl Voice {
                         &prefs.gemini_locale,
                         which,
                         None,
+                        prefs.claude_agent_enabled(),
                     ),
                 )
                 .await
@@ -983,7 +1002,7 @@ impl Voice {
                                         // Drop buffered samples on a leg change. Keep the same
                                         // local call, cancellation token and tool ID registry.
                                         while audio_rx.try_recv().is_ok() {}
-                                        let socket = timeout(Duration::from_secs(16), connect(&keys, &prefs.gemini_voice, &prefs.gemini_locale, which, Some(&handle))).await.context("Reconnect timed out")??;
+                                        let socket = timeout(Duration::from_secs(16), connect(&keys, &prefs.gemini_voice, &prefs.gemini_locale, which, Some(&handle), prefs.claude_agent_enabled())).await.context("Reconnect timed out")??;
                                         (writer, reader) = socket.split();
                                         while let Ok(msg) = rx.try_recv() {
                                             if msg.get("toolResponse").is_some() {
@@ -1582,7 +1601,7 @@ mod tests {
         c.observe(&drain);
         c.observe(&checkpoint);
         let handle = c.take().unwrap();
-        let live = setup("Aoede", "en-CA", Speech::Gemini, Some(&handle));
+        let live = setup("Aoede", "en-CA", Speech::Gemini, Some(&handle), false);
         assert_eq!(live["setup"]["sessionResumption"]["handle"], "opaque");
         assert_eq!(
             live["setup"]["generationConfig"]["speechConfig"]["languageCode"],
@@ -1590,17 +1609,17 @@ mod tests {
         );
         assert_eq!(live["setup"]["model"], "models/gemini-live-1");
         assert_eq!(
-            setup("Aoede", "", Speech::Gemini, None)["setup"]["sessionResumption"],
+            setup("Aoede", "", Speech::Gemini, None, false)["setup"]["sessionResumption"],
             json!({})
         );
-        let prior = setup("Aoede", "", Speech::Gemini4, None);
+        let prior = setup("Aoede", "", Speech::Gemini4, None, false);
         assert_eq!(prior["setup"]["model"], "models/gemini-4-live");
         assert!(prior["setup"].get("sessionResumption").is_none());
     }
     #[test]
     fn bidi_tools_wait_for_results_and_opt_into_interrupt_cancellation() {
         for service in [Speech::Gemini, Speech::Gemini4] {
-            let payload = setup("Aoede", "", service, None);
+            let payload = setup("Aoede", "", service, None, false);
             let config = &payload["setup"];
             assert_eq!(
                 config["generationConfig"]["thinkingConfig"]["thinkingLevel"],

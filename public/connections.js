@@ -36,7 +36,7 @@ ${sw('incognito_shield', 'Incognito shield', 'Avoid reading anything in Incognit
 ${sw('pixels', 'Include window images', 'Share a screenshot when possible. Hide private content before you start.')}
 ${sw('thumbnails', 'Save local previews', 'Keep small screenshots in your activity log. Exports include these images.')}
 <div class="field-grid">${field('chrome_profile', 'Chrome profile folder', 'Last used profile', 'maxlength="64"')}</div>
-<p class="hint">Open Chrome pages only in this profile, for example Default or Profile 1. Find the folder at chrome://version under Profile Path.</p>
+<p class="hint">Open pages, and let Claude Code browse, only in this Chrome profile, for example Default or Profile 1. Find the folder at chrome://version under Profile Path.</p>
 </div>
 <div class="group"><h2>System permissions</h2><p class="hint">Desktop control uses Accessibility and Input Monitoring. Access updates automatically. Images and voice are optional.</p>
 <div class="provider-line" id="repair-access" hidden><span><strong>Already enabled?</strong><small>Remove the old Hover entry, then add this copy.</small></span><button type="button" class="soft" data-action="reveal-app">Show Hover in Finder</button></div>
@@ -310,7 +310,8 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     for (const [k, v] of Object.entries(s.prefs)) {
       const el = $('#' + (k === 'vessel' ? 'planner' : k === 'workspace' ? 'allow-workspace' : k))
       if (!el || !root.contains(el)) continue
-      if (el.type === 'checkbox') el.checked = v
+      // An unset agent switch follows the execution model.
+      if (el.type === 'checkbox') el.checked = v ?? (k === 'claude_agent' && s.prefs.vessel === 'claude')
       else {
         if (el.tagName === 'SELECT' && v && !Array.from(el.options).some((o) => o.value === v))
           el.insertAdjacentHTML(
@@ -338,6 +339,9 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         next[key] =
           el.type === 'checkbox' ? el.checked : el.type === 'number' ? el.valueAsNumber : el.value.trim()
     }
+    // Keep following the execution model until the switch is changed.
+    if (current().prefs.claude_agent == null && next.claude_agent === (next.vessel === 'claude'))
+      next.claude_agent = null
     if (!next.screen) {
       next.pixels = false
       next.thumbnails = false

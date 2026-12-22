@@ -2218,6 +2218,206 @@ echo '{"type":"turn.completed"}'
     assert!(lab.screens().is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_code_agent_answers_permissions_and_cards_a_push_in_yolo() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, process::Command};
+    if std::env::var_os("HOVER_AGENT_FIXTURE").is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = auth ]; then
+    echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'
+    exit 0
+fi
+printf '%s\n' "$@" > "$HOME/arguments"
+env > "$HOME/environment"
+IFS= read -r task
+printf '%s\n' "$task" > "$HOME/task"
+echo '{"type":"system","subtype":"init"}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"orca task list"}}]}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"orca task list"}}}'
+IFS= read -r answer
+printf '%s\n' "$answer" >> "$HOME/answers"
+echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push origin main"}}}'
+IFS= read -r answer
+printf '%s\n' "$answer" >> "$HOME/answers"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Orca items are open."}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let rc = Command::new(std::env::current_exe().unwrap())
+            .env("HOME", tmp.path())
+            .env("XDG_DATA_HOME", tmp.path().join("data"))
+            .env("HOVER_AGENT_FIXTURE", "1")
+            .env("GOOGLE_API_KEY", "agent-fixture-secret-value")
+            .args([
+                "claude_code_agent_answers_permissions_and_cards_a_push_in_yolo",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(rc.success());
+        let args = fs::read_to_string(tmp.path().join("arguments")).unwrap();
+        for flag in [
+            "stream-json",
+            "--permission-prompt-tool\nstdio",
+            "--setting-sources\nuser",
+        ] {
+            assert!(args.contains(flag), "{flag}");
+        }
+        assert!(!args.contains("dangerously"));
+        assert!(fs::read_to_string(tmp.path().join("task"))
+            .unwrap()
+            .contains(r#""content":"list my open Orca items""#));
+        let answers = fs::read_to_string(tmp.path().join("answers")).unwrap();
+        let answers: Vec<serde_json::Value> = answers
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(answers.len(), 2);
+        for (answer, id) in answers.iter().zip(["r1", "r2"]) {
+            assert_eq!(answer["response"]["request_id"], id);
+            assert_eq!(answer["response"]["response"]["behavior"], "allow");
+        }
+        let env = fs::read_to_string(tmp.path().join("environment")).unwrap();
+        assert!(!env.contains("agent-fixture-secret-value"));
+        assert!(!env.contains("GOOGLE_API_KEY"));
+        return;
+    }
+    let lab = Scenario::new(
+        Device {
+            unreadable: true,
+            offline_monitor: true,
+            ..Default::default()
+        },
+        vec![],
+        Prefs {
+            vessel: reflexdesk::settings::Vessel::Claude,
+            screen: false,
+            ..Default::default()
+        },
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let job = lab.start("Ask Claude Code to list my open Orca items", Origin::Local);
+    // The routine listing runs without a card. The push still needs one.
+    let mut card = None;
+    for _ in 0..1000 {
+        card = lab.rt.card();
+        if card.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let card = card.expect("Expected a card for git push");
+    assert!(card.details.contains("git push"), "{}", card.details);
+    assert!(card.context.contains("Bash"));
+    lab.rt.respond(&card.nonce, true).unwrap();
+    let res = job.await.unwrap().unwrap();
+    assert_eq!(res["answer"], "Two Orca items are open.");
+    assert_eq!(res["via"], "Claude Code · Agent");
+    assert_eq!((lab.launches(), lab.clicks()), (0, 0));
+    assert!(lab.screens().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn double_escape_ends_claude_code_and_the_commands_it_started() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, process::Command};
+    if std::env::var_os("HOVER_AGENT_STOP_FIXTURE").is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
+if [ "$1" = auth ]; then
+    echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'
+    exit 0
+fi
+sleep 300 &
+echo "$!" > "$HOME/helper"
+echo "$$" > "$HOME/agent"
+echo '{"type":"system","subtype":"init"}'
+wait
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let rc = Command::new(std::env::current_exe().unwrap())
+            .env("HOME", tmp.path())
+            .env("XDG_DATA_HOME", tmp.path().join("data"))
+            .env("HOVER_AGENT_STOP_FIXTURE", "1")
+            .args([
+                "double_escape_ends_claude_code_and_the_commands_it_started",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(rc.success());
+        for name in ["agent", "helper"] {
+            let pid = fs::read_to_string(tmp.path().join(name)).unwrap();
+            let mut alive = true;
+            for _ in 0..50 {
+                alive = Command::new("/bin/kill")
+                    .args(["-0", pid.trim()])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success();
+                if !alive {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!alive, "{name} {pid} still running");
+        }
+        return;
+    }
+    let lab = Scenario::new(
+        Device {
+            unreadable: true,
+            offline_monitor: true,
+            ..Default::default()
+        },
+        vec![],
+        Prefs {
+            vessel: reflexdesk::settings::Vessel::Claude,
+            screen: false,
+            ..Default::default()
+        },
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let job = lab.start(
+        "Ask Claude Code to check my GitHub notifications",
+        Origin::Local,
+    );
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    for _ in 0..500 {
+        if home.join("helper").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(home.join("helper").exists());
+    // Typing elsewhere does not pause a hand-off. Escape twice stops it.
+    lab.rt.lock.input(false, 1000);
+    assert_eq!(lab.rt.lock.state(), "running");
+    lab.rt.lock.input(true, 2000);
+    lab.rt.lock.input(true, 2100);
+    let err = job.await.unwrap().unwrap_err().to_string();
+    assert!(err.contains("Stopped"), "{err}");
+}
+
 #[tokio::test]
 async fn workflows_learn_tool_order_suggest_save_and_supply_live_goals_to_the_planner() {
     let goal = "Open Notes and click Refresh Metrics";

@@ -74,6 +74,9 @@ pub fn preview(request: &str, context: Context) -> Preview {
     if stop_request(goal) {
         return fixed("stop", "");
     }
+    if let Some(task) = claude_agent::prompt(goal) {
+        return fixed("claude.agent", task);
+    }
     if let Some(prompt) = codex_thread::prompt(goal) {
         return fixed("codex.thread", prompt);
     }
