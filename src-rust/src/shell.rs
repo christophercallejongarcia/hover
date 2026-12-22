@@ -1814,7 +1814,21 @@ fn windows(app: &AppHandle) -> Result<()> {
                 builder
             }
         };
-        let win = builder.build()?;
+        // Stay above another app's full-screen Space on any display.
+        #[cfg(target_os = "macos")]
+        extern "C" {
+            fn rd_overlay_panels(armed: bool);
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            rd_overlay_panels(true)
+        };
+        let win = builder.build();
+        #[cfg(target_os = "macos")]
+        unsafe {
+            rd_overlay_panels(false)
+        };
+        let win = win?;
         // The overlay only draws target highlights during desktop control.
         // GTK aborts when a window that has never been shown is made
         // click-through, and a host without desktop control never shows it.

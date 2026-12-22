@@ -51,6 +51,10 @@ export const voices = {
   text: 'Text only',
 }
 export const googleVoice = (service) => ['gemini', 'duplex', 'gemini4'].includes(service)
+// The voice service the mic can start without setup, in the same order as a
+// new profile's default. Empty when no voice key is set.
+export const configuredVoice = (prefs, keys) =>
+  keys?.fish ? (prefs?.agent_id ? 'fish' : 'fish_realtime') : keys?.google ? 'gemini' : ''
 export const modes = { drive: 'Safety', yolo: 'YOLO' }
 // Preserve historical activity and saved preview-only profiles without
 // silently turning a non-driving session into one that controls input.
