@@ -983,6 +983,40 @@ async fn mouse_input_at_submit_does_not_pause_direct_browser_links() {
     assert_eq!(lab.launches(), 1);
 }
 
+/// The takeover guard as the real app wires it: the user moves the mouse
+/// right after pressing Enter, while Hover is still choosing a route. A
+/// task that then acts on the desktop waits, paused, before its first
+/// action. The hand-off test below covers the task that never acts.
+#[tokio::test]
+async fn input_right_after_submit_pauses_a_desktop_task_before_its_first_action() {
+    let mut lab = Scenario::steps(
+        TestWindow::default(),
+        vec![click("Refresh Metrics"), done()],
+    );
+    let lock = lab.rt.lock.clone();
+    Arc::get_mut(&mut lab.rt).unwrap().sink = Arc::new(move |event, _| {
+        if event == "request" {
+            lock.input(false, 10);
+        }
+    });
+    let job = lab.start(GOAL, Origin::Local);
+    for _ in 0..400 {
+        if lab.rt.lock.state() == "paused" {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(lab.rt.lock.state(), "paused");
+    assert_eq!(lab.clicks(), 0);
+    assert!(lab.rt.resume());
+    tokio::time::timeout(Duration::from_secs(10), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(lab.clicks(), 1);
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn bulk_tab_request_without_a_browser_reports_the_source_problem() {
@@ -2384,7 +2418,7 @@ wait
         }
         return;
     }
-    let lab = Scenario::new(
+    let mut lab = Scenario::new(
         Device {
             unreadable: true,
             offline_monitor: true,
@@ -2398,6 +2432,14 @@ wait
         },
     );
     lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    // The user moves the mouse right after pressing Enter. A hand-off sends
+    // no input of its own, so it starts without a pause.
+    let lock = lab.rt.lock.clone();
+    Arc::get_mut(&mut lab.rt).unwrap().sink = Arc::new(move |event, _| {
+        if event == "request" {
+            lock.input(false, 10);
+        }
+    });
     let job = lab.start(
         "Ask Claude Code to check my GitHub notifications",
         Origin::Local,
@@ -2409,6 +2451,7 @@ wait
         }
         sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(lab.rt.lock.state(), "running");
     assert!(home.join("helper").exists());
     // Typing elsewhere does not pause a hand-off. Escape twice stops it.
     lab.rt.lock.input(false, 1000);

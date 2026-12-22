@@ -379,11 +379,39 @@ static CGDirectDisplayID displayForRect(CGRect window) {
     RDDisplaySnapshot snap = captureDisplays();
     return displayForRectCached(window, &snap);
 }
+static bool fullScreenWindowAt(pid_t pid, CGRect bounds);
+// A full-screen app keeps its toolbar in a window of its own above the
+// document window. That strip has no title and no controls to read, so the
+// window the user is looking at is the full-screen one below it.
+static NSDictionary *documentWindow(NSArray *windows, NSUInteger at, NSDictionary *info) {
+    if ([info[@"title"] length]) return info;
+    CGRect strip = windowRect(windows[at]);
+    CGDirectDisplayID display = displayForRect(strip);
+    if (!display) return info;
+    CGRect screen = CGDisplayBounds(display);
+    if (fabs(strip.size.width - screen.size.width) > 2 || strip.size.height * 2 > screen.size.height)
+        return info;
+    pid_t pid = [info[@"pid"] intValue];
+    for (NSUInteger i = at + 1; i < windows.count; i++) {
+        if ([windows[i][(id)kCGWindowOwnerPID] intValue] != pid) continue;
+        NSDictionary *below = windowInfo(windows[i]);
+        if (!below) continue;
+        CGRect r = windowRect(windows[i]);
+        bool fills = fabs(r.size.width - screen.size.width) <= 2 &&
+                     fabs(CGRectGetMaxY(r) - CGRectGetMaxY(screen)) <= 2 &&
+                     r.origin.y >= strip.origin.y && r.size.height > strip.size.height;
+        return fills && fullScreenWindowAt(pid, r) ? below : info;
+    }
+    return info;
+}
 static NSDictionary *displayTop(CGDirectDisplayID display) {
     RDDisplaySnapshot snap = display ? captureDisplays() : (RDDisplaySnapshot){0};
-    for (NSDictionary *d in visibleWindows()) {
+    NSArray *windows = visibleWindows();
+    for (NSUInteger i = 0; i < windows.count; i++) {
+        NSDictionary *d = windows[i];
         NSDictionary *w = windowInfo(d);
-        if (w && (!display || displayForRectCached(windowRect(d), &snap) == display)) return w;
+        if (w && (!display || displayForRectCached(windowRect(d), &snap) == display))
+            return documentWindow(windows, i, w);
     }
     return nil;
 }
@@ -395,10 +423,11 @@ static NSDictionary *browserFront(void) {
     pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     pid_t target = active == getpid() ? atomic_load(&lastExternalApp) : active;
     if (target == 0 && active == getpid()) return top();
-    for (NSDictionary *window in visibleWindows()) {
-        if ([window[(id)kCGWindowOwnerPID] intValue] == target) {
-            NSDictionary *info = windowInfo(window);
-            if (info) return info;
+    NSArray *windows = visibleWindows();
+    for (NSUInteger i = 0; i < windows.count; i++) {
+        if ([windows[i][(id)kCGWindowOwnerPID] intValue] == target) {
+            NSDictionary *info = windowInfo(windows[i]);
+            if (info) return documentWindow(windows, i, info);
         }
     }
     return nil;
@@ -966,6 +995,19 @@ static id standardWindowForBounds(AXUIElementRef app, NSDictionary *front) {
         }
     }
     return match;
+}
+
+// The app's own word that the normal window with these bounds is in full
+// screen. Geometry alone would also fit two windows stacked by hand.
+static bool fullScreenWindowAt(pid_t pid, CGRect bounds) {
+    if (!AXIsProcessTrusted() || pid <= 0) return false;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return false;
+    AXUIElementSetMessagingTimeout(app, 0.08);
+    id window = standardWindowForBounds(app, @{@"bounds" : box(bounds)});
+    bool full = window && [attribute((__bridge AXUIElementRef)window, @"AXFullScreen") boolValue];
+    CFRelease(app);
+    return full;
 }
 
 // Chrome's suggestions and other transient browser panels can be listed

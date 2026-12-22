@@ -18,6 +18,14 @@ All notable changes to Hover are documented here.
 - A question that names one of your tools, such as "Which Orca items do I have open?", goes to Claude Code in Safety and YOLO mode, typed or spoken. Before, a model without tools answered that it had no access.
 - In YOLO mode Claude Code may read from Orca without a card. Every other Orca command needs your approval first.
 - When a tool fails for a reason Hover keeps on your computer, the voice now says that it did not work. It no longer makes up a cause.
+- A website task, such as "Open example.org in Chrome and tell me the page title" or "search the browser for ...", goes to Claude Code when a Chrome profile folder is chosen, typed or spoken, without asking for Claude Code by name. It then runs in that profile. Before, Hover's own desktop control took whichever window was in front. Built-in commands such as "open example.org" work as before.
+- Claude Code is told the Orca commands that list your items, bots and workspaces, so it no longer has to look them up first.
+- The steps of a Claude Code task are one line in the floating bar's chat, for example "Claude Code is working · 5 steps". Click it to see each step.
+
+### Floating bar and takeover
+- Moving the mouse or typing right after you send a request no longer pauses it at once. While Hover only reads and chooses a route, it remembers that input and pauses right before its first desktop action. A request that never acts on the desktop, such as an answer or a hand-off to Claude Code, is not paused. Input during desktop control pauses at once and Escape works as before.
+- With the bar open, typed letters go to the request field even when a button holds the focus. Before, they were dropped until you clicked into the field.
+- Chrome in full screen with its toolbar shown no longer stops with "Incognito or private window excluded". Hover took the toolbar strip for the window, found no controls to check and stopped to be safe. It now checks and reads the full-screen window itself.
 
 ### Voice calls connect on networks with broken IPv6
 - A Gemini Live 1, Gemini 4 Live, Duplex socket or Fish Realtime call could hang in "Starting" and end with "Voice handshake timed out". On a network that advertises IPv6 but drops its packets, Hover tried the IPv6 addresses one after another and never reached the working IPv4 address in time. Hover now starts the next address after 250 ms and uses the first one that answers. A call that needed more than 16 seconds now connects in under a second.

@@ -320,6 +320,18 @@ async function changeChat(action, id) {
 }
 let feedFrame = 0,
   lastMicIcon = ''
+// An agent that runs tools reports each one. One line holds them all: the
+// chat stays readable, and the steps are one click away.
+function workRow(item, index) {
+  const [first] = item.lines
+  const cut = first.indexOf(' · ')
+  const who = cut > 0 && item.lines.every((line) => line.startsWith(first.slice(0, cut + 3))) ? first.slice(0, cut) : ''
+  const running = state?.state !== 'idle' && lastRequest?.id === item.id && feedItems.at(-1) === item
+  const count = item.lines.length === 1 ? '1 step' : item.lines.length + ' steps'
+  const label = who ? (running ? who + ' is working' : who) : running ? 'Working' : 'Work'
+  const rows = item.lines.map((line) => `<li>${safe(plain(who ? line.slice(who.length + 3) : line))}</li>`).join('')
+  return `<details class="feed-work" data-work="${index}"${item.open ? ' open' : ''}><summary><span>${safe(label)}</span><b>${count}</b></summary><ol>${rows}</ol></details>`
+}
 function renderFeedDeferred() {
   if (!floating) return
   if (feedFrame) return
@@ -340,7 +352,8 @@ function renderFeed() {
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 32
   el.innerHTML = feedItems.length
     ? feedItems
-        .map((item) => {
+        .map((item, index) => {
+          if (item.kind === 'work') return workRow(item, index)
           if (item.kind === 'step') {
             const msText = item.ms ? `<b>${Math.round(item.ms)} ms</b>` : ''
             return `<div class="feed-step" data-phase="${safe(item.phase)}"><span>${item.firecrawl ? fireIcon : ''}${safe(plain(item.text))}</span>${msText}</div>`
@@ -1299,12 +1312,19 @@ function event(kind, payload) {
           !(seenPrompts.has(payload.req_id) && ['blocked', 'unverified'].includes(payload.phase)) &&
           !(payload.source === 'System launcher' && ['verified', 'dispatched'].includes(payload.phase))
         ) {
-          pushFeed({
-            kind: 'step',
-            phase: payload.phase,
-            text: payload.reason ? `${payload.message} · ${payload.reason}` : payload.message,
-            ms: payload.elapsed_ms || payload.clocks?.decision || 0,
-          })
+          const text = payload.reason ? `${payload.message} · ${payload.reason}` : payload.message
+          const work = feedItems.at(-1)
+          if (payload.phase !== 'working')
+            pushFeed({
+              kind: 'step',
+              phase: payload.phase,
+              text,
+              ms: payload.elapsed_ms || payload.clocks?.decision || 0,
+            })
+          else if (work?.kind === 'work' && work.id === payload.req_id) {
+            work.lines.push(text)
+            renderFeedDeferred()
+          } else pushFeed({ kind: 'work', id: payload.req_id, lines: [text] })
         } else if (payload.phase === 'stopped' && payload.message && !seenPrompts.has(payload.req_id)) {
           failed(payload.req_id, payload.message)
         }
@@ -1510,6 +1530,13 @@ async function init() {
     window.addEventListener('pagehide', endVoice)
     // WebKit may lay out the drawer one frame after the native resize.
     new ResizeObserver(scrollToReply).observe($('#widget-feed'))
+    // The feed is drawn again with every new step. Remember what was opened.
+    // The click comes before the row changes, so it holds the old state.
+    $('#widget-feed').addEventListener('click', (e) => {
+      const row = e.target.closest('summary')?.parentElement
+      const item = feedItems[row?.dataset.work]
+      if (item?.kind === 'work') item.open = !row.open
+    })
   }
   await listen(
     'desk',
@@ -1768,6 +1795,24 @@ async function init() {
     ) {
       compose()
       if (e.key === 'Enter') e.preventDefault()
+      return
+    }
+    // With the bar open, the focus may sit on the last pressed button or on
+    // nothing at all. A typed character still belongs in the command field:
+    // focus it now and the character lands there.
+    if (
+      floating &&
+      ['compose', 'expanded'].includes(widgetView) &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.isComposing &&
+      e.key.length === 1 &&
+      e.key !== ' ' &&
+      !e.target.closest('input,textarea,select,[contenteditable]') &&
+      !$('dialog[open]')
+    ) {
+      focusCommand()
       return
     }
     if (e.key === 'Escape' && !e.isComposing) {
