@@ -241,6 +241,25 @@ fn spoken_result(mut value: Value, redactor: &crate::guard::Redactor) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A duplex call reaches a tool through the interface, which refuses
+    /// every name that is not in its own list before asking Hover.
+    #[test]
+    fn the_interface_accepts_every_tool_a_voice_session_is_offered() {
+        let listed: Vec<&str> = include_str!("../../public/voice-tools.js")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.split('\'').skip(1).step_by(2))
+            .collect();
+        let offered: Vec<&str> = TOOLS
+            .iter()
+            .chain(std::iter::once(&AGENT_TOOL))
+            .map(|tool| tool.0)
+            .collect();
+        assert_eq!(listed, offered);
+        assert_eq!(gemini_functions(true).len(), offered.len());
+        assert!(include_str!("../../public/duplex.js").contains("[...voiceTools, agentTool]"));
+    }
+
     #[test]
     fn spoken_choice_keeps_the_checked_tradeoff_and_followup_without_adding_claims() {
         let short =

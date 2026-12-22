@@ -1909,7 +1909,12 @@ impl Runtime {
         let agent_task = match direct {
             _ if origin == Origin::Mcp => None,
             Some(DirectTool::ClaudeAgent) => Some(said),
-            None => claude_agent::route(said, unmatched, &self.preferences()),
+            None => claude_agent::route(
+                said,
+                first_look.route,
+                self.mode.lock().unwrap().drives_desktop(),
+                &self.preferences(),
+            ),
             _ => None,
         };
         let chrome_tab = (direct.is_none() && agent_task.is_none())
@@ -2231,7 +2236,8 @@ impl Runtime {
                     );
                 } else if seen.deterministic && direct.is_none() {
                     // No model chooses this route. Say so instead of implying one did.
-                    crate::trace::skip("route", &format!("local procedure {}", seen.route));
+                    let route = if agent_task.is_some() { "claude.agent" } else { seen.route };
+                    crate::trace::skip("route", &format!("local procedure {route}"));
                 }
                 match workflow_command {
                     Some(workflow::Command::Save(name)) => return self.save_chat_workflow(chat, None, name, &k.redactor),

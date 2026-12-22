@@ -8,6 +8,10 @@ All notable changes to Hover are documented here.
 - Hand a task to Claude Code with its tools on, typed ("Ask Claude Code to ...") or through a new Gemini voice tool. Claude Code uses your own MCP servers, permission rules and command line tools, and reports a short summary back.
 - Hover answers each permission request: cards in Safety mode, and in YOLO mode still a card for destructive commands and for sending, posting or deleting. Escape twice stops Claude Code and everything it started.
 - Choose a Chrome profile folder for pages Hover opens in Chrome. Claude Code may only use the browser named like that profile and stops at sign-in pages.
+- A request in a Gemini Live Duplex call now reaches Claude Code. The call window refused the hand-off before Hover saw it, so every such request failed.
+- A question that names one of your tools, such as "Which Orca items do I have open?", goes to Claude Code in Safety and YOLO mode, typed or spoken. Before, a model without tools answered that it had no access.
+- In YOLO mode Claude Code may read from Orca without a card. Every other Orca command needs your approval first.
+- When a tool fails for a reason Hover keeps on your computer, the voice now says that it did not work. It no longer makes up a cause.
 
 ## [0.9.1] - 2026-12-22
 

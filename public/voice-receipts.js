@@ -19,6 +19,7 @@ const names = {
   inspect_screen: 'Read screen',
   run_desktop_task: 'Desktop task',
   research_with_firecrawl: 'Research',
+  delegate_to_claude_code: 'Claude Code',
   control_app_ui: 'Open panel',
   control_studio: 'Studio change',
   generate_image: 'Generate image',
